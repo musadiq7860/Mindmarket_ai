@@ -1,0 +1,48 @@
+import type {
+  Backtest,
+  Candle,
+  ChronologicalHoldout,
+  DataQuality,
+  Health,
+  ResearchSignal,
+  RollingEvaluation,
+} from '../types/api'
+
+const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1').replace(/\/$/, '')
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...init?.headers },
+    })
+  } catch {
+    throw new Error('Research API is unavailable. Start the backend and try again.')
+  }
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: string } | null
+    throw new Error(body?.detail ?? `Research API request failed (${response.status}).`)
+  }
+  return response.json() as Promise<T>
+}
+
+export const api = {
+  health: () => request<Health>('/health'),
+  candles: () => request<Candle[]>('/market/candles?symbol=XBTUSD&interval=1m&limit=300'),
+  quality: () => request<DataQuality>('/market/quality?symbol=XBTUSD&interval=1m&limit=1000'),
+  latestSignal: () => request<ResearchSignal>('/signals/latest'),
+  backtest: (interval = '1m') =>
+    request<Backtest>(`/signals/backtest?interval=${encodeURIComponent(interval)}`),
+  holdout: (interval = '1m') =>
+    request<ChronologicalHoldout>(`/signals/holdout?interval=${encodeURIComponent(interval)}`),
+  rollingEvaluation: (interval = '1m', windowCount = 5) =>
+    request<RollingEvaluation>(
+      `/signals/rolling-evaluation?interval=${encodeURIComponent(interval)}&window_count=${windowCount}`,
+    ),
+  ingest: (interval = '1m', limit = 500) =>
+    request(`/market/ingest?interval=${encodeURIComponent(interval)}&limit=${limit}`, {
+      method: 'POST',
+    }),
+}

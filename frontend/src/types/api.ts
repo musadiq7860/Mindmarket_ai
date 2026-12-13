@@ -1,0 +1,115 @@
+export type ComponentHealth = {
+  status: 'available' | 'blocked' | 'unavailable'
+  detail: string
+}
+
+export type Health = {
+  status: 'healthy' | 'degraded'
+  database: ComponentHealth
+  market_data: ComponentHealth
+  market_data_provider: string
+  research_only: boolean
+  license_confirmed: boolean
+  checked_at: string
+}
+
+export type Candle = {
+  venue: string
+  symbol: string
+  interval: string
+  open_time: string
+  close_time: string
+  open: string
+  high: string
+  low: string
+  close: string
+  volume: string
+  quote_volume: string
+  trade_count: number
+  taker_buy_base_volume: string
+  taker_buy_quote_volume: string
+  is_closed: boolean
+  source: string
+}
+
+export type DataQuality = {
+  symbol: string
+  interval: string
+  inspected_candles: number
+  missing_intervals: number
+  checked_at: string
+}
+
+export type ResearchSignal = {
+  direction: 'BUY' | 'SELL' | 'HOLD' | 'NO_TRADE'
+  symbol: string
+  venue: string
+  interval: string
+  candle_time: string | null
+  generated_at: string
+  entry_price: string | null
+  reason: string
+  evidence: Record<string, number | string>
+  rule_version: string
+  validation_status: string
+  recorded: boolean
+}
+
+export type Backtest = {
+  venue: string
+  symbol: string
+  interval: string
+  rule_version: string
+  candle_count: number
+  evaluation_candle_count: number
+  warmup_candle_count: number
+  excluded_candles: number
+  evaluated_signals: number
+  start_time: string
+  end_time: string
+  initial_balance: number
+  final_balance: number
+  total_return_pct: number
+  buy_and_hold_return_pct: number
+  max_drawdown_pct: number
+  completed_trades: number
+  winning_trades: number
+  win_rate_pct: number
+  fees_paid: number
+  slippage_paid: number
+  fee_bps: number
+  slippage_bps: number
+  execution_assumption: string
+  validation_status: 'unvalidated'
+}
+
+export type ChronologicalHoldout = {
+  venue: string
+  symbol: string
+  interval: string
+  rule_version: string
+  split_percent: number
+  total_candles: number
+  excluded_candles: number
+  development: Backtest
+  holdout: Backtest
+  validation_status: 'unvalidated'
+  disclaimer: string
+}
+
+export type RollingEvaluation = {
+  venue: string
+  symbol: string
+  interval: string
+  rule_version: string
+  total_candles: number
+  excluded_candles: number
+  window_count: number
+  mean_return_pct: number
+  median_return_pct: number
+  mean_buy_and_hold_return_pct: number
+  positive_windows: number
+  windows: Backtest[]
+  validation_status: 'unvalidated'
+  disclaimer: string
+}
