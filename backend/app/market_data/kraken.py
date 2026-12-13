@@ -1,6 +1,6 @@
 import json
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
 import httpcore
@@ -131,9 +131,67 @@ class KrakenSpotClient:
                     taker_buy_quote_volume=Decimal("0"),
                 )
                 candles.append(candle)
-            except (TypeError, ValueError) as error:
+            except (InvalidOperation, TypeError, ValueError) as error:
                 raise ProviderError(f"Kraken returned an invalid candle: {error}") from error
 
         if len({candle.open_time for candle in candles}) != len(candles):
             raise ProviderError("Kraken returned duplicate candle open times")
         return candles
+
+    async def fetch_ticker(self, symbol: str) -> tuple[Decimal, datetime]:
+        url = f"{self._base_url}/0/public/Ticker?" + urlencode({"pair": symbol})
+        try:
+            async with httpcore.AsyncConnectionPool(
+                network_backend=self._network_backend,
+                max_connections=1,
+            ) as client:
+                async with client.stream(
+                    "GET",
+                    url,
+                    headers={"accept": "application/json"},
+                    extensions={
+                        "timeout": {
+                            "connect": self._timeout_seconds,
+                            "read": self._timeout_seconds,
+                            "write": self._timeout_seconds,
+                            "pool": self._timeout_seconds,
+                        }
+                    },
+                ) as response:
+                    if response.status != 200:
+                        raise ProviderError(
+                            f"Kraken ticker request returned HTTP {response.status}"
+                        )
+                    payload = json.loads(await response.aread())
+        except (
+            httpcore.NetworkError,
+            httpcore.TimeoutException,
+            httpcore.ProtocolError,
+            httpcore.ProxyError,
+        ) as error:
+            raise ProviderError(f"Kraken ticker request failed: {error}") from error
+        except json.JSONDecodeError as error:
+            raise ProviderError("Kraken returned invalid ticker JSON") from error
+
+        if not isinstance(payload, dict):
+            raise ProviderError("Kraken returned a ticker response in an unexpected format")
+        errors = payload.get("error")
+        if isinstance(errors, list) and errors:
+            raise ProviderError(f"Kraken returned an error: {', '.join(errors)}")
+        result = payload.get("result")
+        if not isinstance(result, dict):
+            raise ProviderError("Kraken returned no ticker result")
+        ticker = next(
+            (value for key, value in result.items() if key != "last" and isinstance(value, dict)),
+            None,
+        )
+        last_trade = ticker.get("c") if ticker else None
+        if not isinstance(last_trade, list) or not last_trade:
+            raise ProviderError("Kraken returned no last-trade ticker price")
+        try:
+            price = Decimal(str(last_trade[0]))
+        except (InvalidOperation, TypeError, ValueError) as error:
+            raise ProviderError("Kraken returned an invalid ticker price") from error
+        if not price.is_finite() or price <= 0:
+            raise ProviderError("Kraken returned a non-positive ticker price")
+        return price, datetime.now(UTC)

@@ -2,13 +2,14 @@ import { useEffect, useRef } from 'react'
 import {
   CandlestickSeries,
   createChart,
+  LineStyle,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
 } from 'lightweight-charts'
 import type { Candle } from '../types/api'
 
-export function MarketChart({ candles }: { candles: Candle[] }) {
+export function MarketChart({ candles, livePrice }: { candles: Candle[]; livePrice: number | null }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
@@ -66,6 +67,20 @@ export function MarketChart({ candles }: { candles: Candle[] }) {
       hasFittedData.current = true
     }
   }, [candles])
+
+  useEffect(() => {
+    const series = seriesRef.current
+    if (!series || livePrice === null) return
+    const priceLine = series.createPriceLine({
+      price: livePrice,
+      color: '#f16c73',
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: 'LIVE',
+    })
+    return () => series.removePriceLine(priceLine)
+  }, [livePrice])
 
   return <div aria-label="BTC USDT candlestick chart" className="market-chart" ref={containerRef} />
 }

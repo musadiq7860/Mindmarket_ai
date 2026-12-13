@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     market_data_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
     market_data_doh_fallback_enabled: bool = True
     market_data_doh_resolver_url: str = "https://cloudflare-dns.com/dns-query"
+    futures_market_data_license_confirmed: bool = False
+    futures_market_data_base_url: str = "https://fapi.binance.com"
+    futures_market_symbol: str = "BTCUSDT"
+    futures_market_interval: Literal["5m"] = "5m"
 
 
 @lru_cache

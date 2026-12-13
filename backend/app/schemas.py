@@ -66,6 +66,21 @@ class DataQualityRead(BaseModel):
     checked_at: datetime
 
 
+class MarketTickerRead(BaseModel):
+    venue: str
+    symbol: str
+    price: Decimal
+    observed_at: datetime
+    price_type: Literal["last_trade"] = "last_trade"
+
+    @field_validator("observed_at")
+    @classmethod
+    def normalize_ticker_timestamp(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
+
 class ResearchSignalRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -156,6 +171,41 @@ class RollingEvaluationRead(BaseModel):
     windows: list[BacktestRead]
     validation_status: Literal["unvalidated"] = "unvalidated"
     disclaimer: str
+
+
+class FuturesSetupRead(BaseModel):
+    venue: str
+    symbol: str
+    interval: str
+    direction: Literal["LONG", "SHORT", "NO_TRADE"]
+    setup_type: Literal["DAY TRADE", "NO TRADE"]
+    rule_version: str
+    candle_time: datetime | None
+    generated_at: datetime
+    valid_until: datetime | None
+    reference_price: Decimal | None
+    atr: Decimal | None
+    entry_low: Decimal | None
+    entry_high: Decimal | None
+    target_1: Decimal | None
+    target_2: Decimal | None
+    target_3: Decimal | None
+    stop_loss: Decimal | None
+    reason: str
+    display_timezone: Literal["Asia/Karachi"] = "Asia/Karachi"
+    leverage_notice: str
+    sizing_notice: str
+    disclaimer: str
+    live_orders_enabled: Literal[False] = False
+
+    @field_validator("candle_time", "generated_at", "valid_until")
+    @classmethod
+    def normalize_futures_timestamp(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
 
 
 class PaperBuyRequest(BaseModel):

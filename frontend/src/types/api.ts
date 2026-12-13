@@ -40,6 +40,40 @@ export type DataQuality = {
   checked_at: string
 }
 
+export type MarketTicker = {
+  venue: string
+  symbol: string
+  price: string
+  observed_at: string
+  price_type: 'last_trade'
+}
+
+export type FuturesSetup = {
+  venue: string
+  symbol: string
+  interval: string
+  direction: 'LONG' | 'SHORT' | 'NO_TRADE'
+  setup_type: 'DAY TRADE' | 'NO TRADE'
+  rule_version: string
+  candle_time: string | null
+  generated_at: string
+  valid_until: string | null
+  reference_price: string | null
+  atr: string | null
+  entry_low: string | null
+  entry_high: string | null
+  target_1: string | null
+  target_2: string | null
+  target_3: string | null
+  stop_loss: string | null
+  reason: string
+  display_timezone: 'Asia/Karachi'
+  leverage_notice: string
+  sizing_notice: string
+  disclaimer: string
+  live_orders_enabled: false
+}
+
 export type ResearchSignal = {
   direction: 'BUY' | 'SELL' | 'HOLD' | 'NO_TRADE'
   symbol: string

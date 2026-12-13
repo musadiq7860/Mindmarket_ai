@@ -11,7 +11,7 @@ from backend.app.api.routes import market_data_status
 from backend.app.config import Settings, get_settings
 from backend.app.database import Base, get_session
 from backend.app.main import app
-from backend.app.market_data.binance import CandlePayload
+from backend.app.market_data.binance import BinanceUsdMFuturesClient, CandlePayload
 from backend.app.market_data.collector_state import collector_state
 from backend.app.models import Candle, ResearchSignal
 
@@ -51,6 +51,64 @@ def test_ingestion_is_unavailable_without_a_provider():
             response = client.post("/api/v1/market/ingest")
         assert response.status_code == 503
         assert "provider" in response.json()["detail"].lower()
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_spot_ticker_endpoint_returns_current_exchange_price(monkeypatch):
+    async def fake_fetch_ticker(self, symbol):
+        assert symbol == "XBTUSD"
+        return Decimal("12345.67"), datetime.now(UTC)
+
+    monkeypatch.setattr("backend.app.api.routes.KrakenSpotClient.fetch_ticker", fake_fetch_ticker)
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        market_data_provider="kraken_spot",
+        market_data_research_only=True,
+        market_data_symbol="XBTUSD",
+    )
+    try:
+        with TestClient(app) as client:
+            response = client.get("/api/v1/market/ticker")
+        assert response.status_code == 200
+        assert response.json()["price"] == "12345.67"
+        assert response.json()["price_type"] == "last_trade"
+        assert response.json()["venue"] == "kraken_spot"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_futures_setup_is_gated_and_returns_research_only_result(monkeypatch):
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        futures_market_data_license_confirmed=False,
+    )
+    try:
+        with TestClient(app) as client:
+            gated = client.get("/api/v1/signals/futures/latest")
+        assert gated.status_code == 403
+        assert "FUTURES_MARKET_DATA_LICENSE_CONFIRMED" in gated.json()["detail"]
+    finally:
+        app.dependency_overrides.clear()
+
+    async def empty_futures_candles(self, symbol, interval, limit):
+        assert (symbol, interval, limit) == ("BTCUSDT", "5m", 100)
+        return []
+
+    monkeypatch.setattr(
+        BinanceUsdMFuturesClient,
+        "fetch_candles",
+        empty_futures_candles,
+    )
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        futures_market_data_license_confirmed=True,
+    )
+    try:
+        with TestClient(app) as client:
+            response = client.get("/api/v1/signals/futures/latest")
+        assert response.status_code == 200
+        assert response.json()["direction"] == "NO_TRADE"
+        assert response.json()["setup_type"] == "NO TRADE"
+        assert response.json()["live_orders_enabled"] is False
+        assert "No leverage is recommended" in response.json()["leverage_notice"]
     finally:
         app.dependency_overrides.clear()
 

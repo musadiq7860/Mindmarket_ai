@@ -1,5 +1,6 @@
 import logging
 from datetime import UTC, datetime
+from functools import lru_cache
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select, text
@@ -11,6 +12,7 @@ from backend.app.database import get_session
 from backend.app.market_data.binance import (
     SUPPORTED_INTERVALS,
     BinanceSpotClient,
+    BinanceUsdMFuturesClient,
     ProviderError,
 )
 from backend.app.market_data.collector import collect_latest_candles
@@ -33,8 +35,10 @@ from backend.app.schemas import (
     ChronologicalHoldoutRead,
     ComponentHealth,
     DataQualityRead,
+    FuturesSetupRead,
     HealthRead,
     IngestRead,
+    MarketTickerRead,
     PaperAccountRead,
     PaperAccountResetRequest,
     PaperBuyRequest,
@@ -52,6 +56,7 @@ from backend.app.signals.backtest import (
     run_rolling_evaluation,
 )
 from backend.app.signals.engine import RULE_VERSION
+from backend.app.signals.futures_setup import evaluate_futures_setup
 from backend.app.signals.service import record_latest_signal
 
 router = APIRouter()
@@ -181,11 +186,11 @@ def _source_venue(settings: Settings) -> str:
     return "binance_spot"
 
 
-def _require_paper_market_data(settings: Settings) -> None:
+def _require_spot_market_data(settings: Settings) -> None:
     if settings.market_data_provider == "disabled":
         raise HTTPException(
             status_code=503,
-            detail="Paper trading requires a configured market-data provider.",
+            detail="Spot market data requires a configured provider.",
         )
     if settings.market_data_provider == "kraken_spot":
         if not settings.market_data_research_only:
@@ -196,8 +201,48 @@ def _require_paper_market_data(settings: Settings) -> None:
     elif not settings.market_data_license_confirmed:
         raise HTTPException(
             status_code=403,
-            detail="Paper trading is disabled until the configured data-use gate is confirmed.",
+            detail="Spot market data is disabled until the configured data-use gate is confirmed.",
         )
+
+
+def _require_futures_market_data(settings: Settings) -> None:
+    if not settings.futures_market_data_license_confirmed:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Futures research data is disabled until you review the provider terms and "
+                "set FUTURES_MARKET_DATA_LICENSE_CONFIRMED=true."
+            ),
+        )
+
+
+@lru_cache(maxsize=4)
+def _kraken_client(
+    base_url: str,
+    timeout_seconds: float,
+    dns_fallback_enabled: bool,
+    doh_resolver_url: str,
+) -> KrakenSpotClient:
+    return KrakenSpotClient(
+        base_url=base_url,
+        timeout_seconds=timeout_seconds,
+        dns_fallback_enabled=dns_fallback_enabled,
+        doh_resolver_url=doh_resolver_url,
+    )
+
+
+def _binance_spot_client(settings: Settings) -> BinanceSpotClient:
+    return BinanceSpotClient(
+        settings.market_data_base_url,
+        timeout_seconds=settings.market_data_timeout_seconds,
+    )
+
+
+def _binance_futures_client(settings: Settings) -> BinanceUsdMFuturesClient:
+    return BinanceUsdMFuturesClient(
+        settings.futures_market_data_base_url,
+        timeout_seconds=settings.market_data_timeout_seconds,
+    )
 
 
 def _paper_account_read(
@@ -244,6 +289,97 @@ def paper_account(
     return _paper_account_read(session, settings=settings)
 
 
+@router.get("/market/ticker", response_model=MarketTickerRead)
+async def market_ticker(
+    settings: Settings = Depends(get_settings),
+) -> MarketTickerRead:
+    _require_spot_market_data(settings)
+    symbol = settings.market_data_symbol.upper()
+    client = (
+        _kraken_client(
+            settings.market_data_base_url,
+            settings.market_data_timeout_seconds,
+            settings.market_data_doh_fallback_enabled,
+            settings.market_data_doh_resolver_url,
+        )
+        if settings.market_data_provider == "kraken_spot"
+        else _binance_spot_client(settings)
+    )
+    try:
+        price, observed_at = await client.fetch_ticker(symbol)
+    except ProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return MarketTickerRead(
+        venue=_source_venue(settings),
+        symbol=symbol,
+        price=price,
+        observed_at=observed_at,
+    )
+
+
+@router.get("/market/futures/ticker", response_model=MarketTickerRead)
+async def futures_market_ticker(
+    settings: Settings = Depends(get_settings),
+) -> MarketTickerRead:
+    _require_futures_market_data(settings)
+    symbol = settings.futures_market_symbol.upper()
+    try:
+        price, observed_at = await _binance_futures_client(settings).fetch_ticker(symbol)
+    except ProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return MarketTickerRead(
+        venue="binance_usdm_futures",
+        symbol=symbol,
+        price=price,
+        observed_at=observed_at,
+    )
+
+
+@router.get("/signals/futures/latest", response_model=FuturesSetupRead)
+async def latest_futures_setup(
+    settings: Settings = Depends(get_settings),
+) -> FuturesSetupRead:
+    _require_futures_market_data(settings)
+    symbol = settings.futures_market_symbol.upper()
+    interval = settings.futures_market_interval
+    try:
+        candles = await _binance_futures_client(settings).fetch_candles(
+            symbol,
+            interval,
+            100,
+        )
+    except ProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    setup = evaluate_futures_setup(candles, symbol=symbol, interval=interval)
+    return FuturesSetupRead(
+        venue="binance_usdm_futures",
+        symbol=setup.symbol,
+        interval=setup.interval,
+        direction=setup.direction,
+        setup_type="DAY TRADE" if setup.direction in {"LONG", "SHORT"} else "NO TRADE",
+        rule_version=setup.rule_version,
+        candle_time=setup.candle_time,
+        generated_at=setup.generated_at,
+        valid_until=setup.valid_until,
+        reference_price=setup.reference_price,
+        atr=setup.atr,
+        entry_low=setup.entry_low,
+        entry_high=setup.entry_high,
+        target_1=setup.target_1,
+        target_2=setup.target_2,
+        target_3=setup.target_3,
+        stop_loss=setup.stop_loss,
+        reason=setup.reason,
+        leverage_notice="No leverage is recommended or applied; futures carry liquidation risk.",
+        sizing_notice="Position sizing is not calculated. Use only a demo account.",
+        disclaimer=(
+            "Experimental futures research output only. ATR levels are formula-based examples, "
+            "not recommendations, forecasts, or validated targets. No live orders are sent."
+        ),
+        live_orders_enabled=False,
+    )
+
+
 @router.post("/paper/account/reset", response_model=PaperAccountRead)
 def reset_paper_account_endpoint(
     request: PaperAccountResetRequest,
@@ -260,7 +396,7 @@ def paper_buy(
     session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> PaperTradeActionRead:
-    _require_paper_market_data(settings)
+    _require_spot_market_data(settings)
     venue = _source_venue(settings)
     symbol = settings.market_data_symbol.upper()
     interval = settings.market_data_interval
@@ -285,7 +421,7 @@ def paper_sell(
     session: Session = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> PaperTradeActionRead:
-    _require_paper_market_data(settings)
+    _require_spot_market_data(settings)
     venue = _source_venue(settings)
     symbol = settings.market_data_symbol.upper()
     interval = settings.market_data_interval

@@ -28,7 +28,9 @@ import type {
   Candle,
   ChronologicalHoldout,
   DataQuality,
+  FuturesSetup,
   Health,
+  MarketTicker,
   PaperAccount,
   ResearchSignal,
   RollingEvaluation,
@@ -49,8 +51,16 @@ const navigation = [
 
 function App() {
   const lastSignalKey = useRef<string | null>(null)
+  const tickerRequestInFlight = useRef(false)
+  const futuresTickerRequestInFlight = useRef(false)
   const [health, setHealth] = useState<Health | null>(null)
   const [candles, setCandles] = useState<Candle[]>([])
+  const [ticker, setTicker] = useState<MarketTicker | null>(null)
+  const [tickerError, setTickerError] = useState<string | null>(null)
+  const [futuresSetup, setFuturesSetup] = useState<FuturesSetup | null>(null)
+  const [futuresTicker, setFuturesTicker] = useState<MarketTicker | null>(null)
+  const [futuresError, setFuturesError] = useState<string | null>(null)
+  const [futuresTickerError, setFuturesTickerError] = useState<string | null>(null)
   const [quality, setQuality] = useState<DataQuality | null>(null)
   const [signal, setSignal] = useState<ResearchSignal | null>(null)
   const [paperAccount, setPaperAccount] = useState<PaperAccount | null>(null)
@@ -114,6 +124,62 @@ function App() {
       ].slice(0, 20))
     }
   }, [signal])
+
+  const refreshTicker = useCallback(async () => {
+    if (tickerRequestInFlight.current) return
+    tickerRequestInFlight.current = true
+    try {
+      setTicker(await api.ticker())
+      setTickerError(null)
+    } catch (reason) {
+      setTickerError(reason instanceof Error ? reason.message : 'Live ticker is unavailable.')
+    } finally {
+      tickerRequestInFlight.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshTicker()
+    const timer = window.setInterval(() => void refreshTicker(), 5_000)
+    return () => window.clearInterval(timer)
+  }, [refreshTicker])
+
+  const refreshFuturesSetup = useCallback(async () => {
+    try {
+      setFuturesSetup(await api.latestFuturesSetup())
+      setFuturesError(null)
+    } catch (reason) {
+      setFuturesSetup(null)
+      setFuturesError(reason instanceof Error ? reason.message : 'Futures setup is unavailable.')
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshFuturesSetup()
+    const timer = window.setInterval(() => void refreshFuturesSetup(), 30_000)
+    return () => window.clearInterval(timer)
+  }, [refreshFuturesSetup])
+
+  const refreshFuturesTicker = useCallback(async () => {
+    if (futuresTickerRequestInFlight.current) return
+    futuresTickerRequestInFlight.current = true
+    try {
+      setFuturesTicker(await api.futuresTicker())
+      setFuturesTickerError(null)
+    } catch (reason) {
+      setFuturesTicker(null)
+      setFuturesTickerError(reason instanceof Error ? reason.message : 'Futures quote is unavailable.')
+    } finally {
+      futuresTickerRequestInFlight.current = false
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!futuresSetup) return
+    void refreshFuturesTicker()
+    const timer = window.setInterval(() => void refreshFuturesTicker(), 5_000)
+    return () => window.clearInterval(timer)
+  }, [futuresSetup, refreshFuturesTicker])
 
   const ingest = async () => {
     setBusy(true)
@@ -215,10 +281,14 @@ function App() {
 
   const latest = candles[candles.length - 1]
   const previous = candles[candles.length - 2]
-  const change = latest && previous ? Number(latest.close) - Number(previous.close) : null
+  const tickerFresh = ticker !== null && Date.now() - Date.parse(ticker.observed_at) <= 15_000
+  const futuresTickerFresh = futuresTicker !== null
+    && Date.now() - Date.parse(futuresTicker.observed_at) <= 15_000
+  const displayPrice = tickerFresh ? ticker?.price : latest?.close
+  const change = displayPrice && previous ? Number(displayPrice) - Number(previous.close) : null
   const changePercent =
-    latest && previous && Number(previous.close) !== 0
-      ? (Number(latest.close) / Number(previous.close) - 1) * 100
+    displayPrice && previous && Number(previous.close) !== 0
+      ? (Number(displayPrice) / Number(previous.close) - 1) * 100
       : null
   const providerEnabled =
     health?.market_data_provider === 'kraken_spot' && health.research_only
@@ -360,7 +430,7 @@ function App() {
           <section className="metric-grid" aria-label="Market summary">
             <article className="metric-card price-card">
               <div className="metric-heading"><span>BTC / USD</span><span className="metric-icon"><ChartCandlestick size={16} /></span></div>
-              <div className="metric-value">{latest ? formatPrice(latest.close) : '—'}</div>
+              <div className="metric-value">{displayPrice ? formatPrice(displayPrice) : '—'}</div>
               <div className="metric-foot">
                 {change !== null && changePercent !== null ? (
                   <span className={`price-change ${change >= 0 ? 'positive' : 'negative'}`}>
@@ -368,7 +438,9 @@ function App() {
                     {change >= 0 ? '+' : ''}{changePercent.toFixed(2)}%
                   </span>
                 ) : <span className="metric-unavailable">Waiting for BTC market data</span>}
-                <span className="metric-caption">latest stored candle</span>
+                <span className="metric-caption" title={tickerError ?? undefined}>
+                  {tickerFresh && ticker ? `live exchange price · ${new Date(ticker.observed_at).toLocaleTimeString()}` : 'latest closed candle'}
+                </span>
               </div>
             </article>
             <article className="metric-card">
@@ -407,11 +479,15 @@ function App() {
                 </div>
                 <div className="chart-controls">
                   <span className="timeframe-select">1m <ChevronDown size={13} /></span>
-                  <span className="live-indicator"><span className="live-dot" /> {sourceStatus}</span>
+                  <span className={`live-indicator ${tickerFresh ? 'quote-live' : 'quote-stale'}`} title={tickerError ?? undefined}>
+                    <span className="live-dot" /> {tickerFresh && ticker
+                      ? `LIVE PRICE · ${new Date(ticker.observed_at).toLocaleTimeString()}`
+                      : tickerError ? 'QUOTE DELAYED' : sourceStatus}
+                  </span>
                 </div>
               </div>
               <div className="chart-price-line">
-                <strong>{latest ? formatPrice(latest.close) : '—'}</strong>
+                <strong>{displayPrice ? formatPrice(displayPrice) : '—'}</strong>
                 {change !== null && changePercent !== null && (
                   <span className={`price-change ${change >= 0 ? 'positive' : 'negative'}`}>
                     {change >= 0 ? '+' : ''}{formatPrice(change)} ({changePercent.toFixed(2)}%)
@@ -420,7 +496,7 @@ function App() {
               </div>
               <div className="chart-wrap">
                 {candles.length > 0 ? (
-                  <MarketChart candles={candles} />
+                  <MarketChart candles={candles} livePrice={tickerFresh && ticker ? Number(ticker.price) : null} />
                 ) : (
                   <div className="chart-empty">
                     <div className="chart-empty-icon"><Radio size={20} /></div>
@@ -619,6 +695,62 @@ function App() {
             </div>
           </section>
 
+          <section aria-labelledby="futures-setup-title" className="panel futures-setup-panel">
+            <div className="panel-header compact">
+              <div>
+                <h2 id="futures-setup-title">BTCUSDT perpetual research setup</h2>
+                <p className="panel-subtitle">Binance USDⓈ-M · 5-minute candles · demo/research only</p>
+              </div>
+              <span className={`signal-pill signal-${(futuresSetup?.direction ?? 'NO_TRADE').toLowerCase()}`}>
+                {futuresSetup?.direction ?? 'DATA GATE'}
+              </span>
+            </div>
+
+            {futuresError ? (
+              <div className="futures-gate-message" role="status">
+                {futuresError}
+                <span>The gate defaults to off. Review the provider terms before enabling futures market data in the backend .env.</span>
+              </div>
+            ) : futuresSetup ? (
+              <>
+                <div className="futures-quote">
+                  <span>Latest futures price</span>
+                  <strong>{futuresTickerFresh && futuresTicker
+                    ? formatPrice(futuresTicker.price)
+                    : futuresSetup.reference_price ? formatPrice(futuresSetup.reference_price) : '—'}</strong>
+                  <small>{futuresTickerFresh && futuresTicker
+                    ? `Live last trade · ${formatPktTime(futuresTicker.observed_at)} PKT`
+                    : futuresTickerError ? 'Live futures quote delayed' : 'Latest closed 5m candle'}</small>
+                </div>
+                <div className="futures-signal-template">
+                  <div><span>TRADE</span><strong>{futuresSetup.direction === 'NO_TRADE' ? 'NO TRADE' : `${futuresSetup.direction} SETUP`}</strong></div>
+                  <div><span>TYPE</span><strong>{futuresSetup.setup_type}{futuresSetup.setup_type === 'DAY TRADE' ? ` · ${futuresSetup.interval}` : ''}</strong></div>
+                  <div><span>AMOUNT</span><strong>Not calculated · demo sizing only</strong></div>
+                  <div><span>LEVERAGE</span><strong>Not set or recommended</strong></div>
+                  {futuresSetup.direction !== 'NO_TRADE'
+                    && futuresSetup.entry_low !== null
+                    && futuresSetup.entry_high !== null
+                    && futuresSetup.target_1 !== null
+                    && futuresSetup.target_2 !== null
+                    && futuresSetup.target_3 !== null
+                    && futuresSetup.stop_loss !== null && (
+                    <>
+                      <div><span>ENTRY ZONE</span><strong>{formatPrice(futuresSetup.entry_low)} – {formatPrice(futuresSetup.entry_high)}</strong></div>
+                      <div><span>TARGETS</span><strong>{formatPrice(futuresSetup.target_1)} · {formatPrice(futuresSetup.target_2)} · {formatPrice(futuresSetup.target_3)}</strong></div>
+                      <div><span>STOP LOSS</span><strong className="negative">{formatPrice(futuresSetup.stop_loss)}</strong></div>
+                    </>
+                  )}
+                  <div><span>SIGNAL TIME</span><strong>{formatPktTime(futuresSetup.generated_at)} PKT</strong></div>
+                  <div><span>VALID UNTIL</span><strong>{futuresSetup.valid_until ? `${formatPktTime(futuresSetup.valid_until)} PKT` : 'Not applicable'}</strong></div>
+                </div>
+                <p className="futures-reason">{futuresSetup.reason}</p>
+                <div className="futures-disclaimer">
+                  {futuresSetup.leverage_notice} {futuresSetup.sizing_notice} {futuresSetup.disclaimer}
+                </div>
+              </>
+            ) : <p className="futures-gate-message">Waiting for the futures research feed.</p>}
+          </section>
+
           <section aria-labelledby="paper-trading-title" className="panel paper-panel" id="paper-trading">
             <div className="panel-header compact">
               <div>
@@ -786,6 +918,14 @@ function formatPrice(value: string | number) {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(Number(value))
+}
+
+function formatPktTime(value: string) {
+  return new Intl.DateTimeFormat('en-PK', {
+    timeZone: 'Asia/Karachi',
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+  }).format(new Date(value))
 }
 
 export default App

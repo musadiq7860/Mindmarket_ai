@@ -268,6 +268,14 @@
   letter-spacing: .6px;
 }
 
+.quote-live {
+  color: #75d8ab;
+}
+
+.quote-stale {
+  color: #d7b16e;
+}
+
 .mode-dot,
 .live-dot,
 .footer-dot {
@@ -1298,6 +1306,92 @@ p {
   line-height: 1.5;
 }
 
+.futures-setup-panel {
+  margin-top: 12px;
+  padding: 14px;
+}
+
+.futures-quote {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  margin-top: 11px;
+  color: #8390a0;
+  font-size: 8px;
+}
+
+.futures-quote strong {
+  color: #dce5f1;
+  font-size: 16px;
+}
+
+.futures-quote small {
+  color: #778395;
+  font-size: 8px;
+}
+
+.futures-signal-template {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.futures-signal-template > div {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  padding: 9px;
+  border: 1px solid #252f3c;
+  border-radius: 6px;
+  background: #10161d;
+}
+
+.futures-signal-template span {
+  color: #8390a0;
+  font-size: 7px;
+  font-weight: 700;
+  letter-spacing: .45px;
+}
+
+.futures-signal-template strong {
+  overflow-wrap: anywhere;
+  color: #dce5f1;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.futures-reason,
+.futures-disclaimer,
+.futures-gate-message {
+  margin-top: 10px;
+  color: #9eacbd;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.futures-gate-message {
+  padding: 10px;
+  border: 1px solid #51432b;
+  border-radius: 6px;
+  background: #241e14;
+  color: #e4bd76;
+}
+
+.futures-gate-message span {
+  display: block;
+  margin-top: 5px;
+  color: #a4987d;
+  font-size: 8px;
+}
+
+.futures-disclaimer {
+  padding-top: 9px;
+  border-top: 1px solid #202833;
+  color: #b3a17d;
+  font-size: 8px;
+}
+
 .panel-header.compact {
   align-items: center;
 }
@@ -1619,6 +1713,10 @@ p {
     grid-template-columns: 1fr;
   }
 
+  .futures-signal-template {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .paper-trade-row {
     grid-template-columns: 42px minmax(100px, 1fr) minmax(80px, 1fr) minmax(80px, 1fr);
   }
@@ -1752,6 +1850,18 @@ p {
 
   .paper-panel {
     padding: 11px;
+  }
+
+  .futures-setup-panel {
+    padding: 11px;
+  }
+
+  .futures-setup-panel .panel-header {
+    align-items: flex-start;
+  }
+
+  .futures-signal-template {
+    grid-template-columns: 1fr;
   }
 
   .paper-panel > .panel-header {

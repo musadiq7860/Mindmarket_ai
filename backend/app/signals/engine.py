@@ -75,8 +75,8 @@ def evaluate_signal(
             {"closed_candles": len(sample), "invalid_price": 1},
         )
 
-    fast_ema = _ema(closes, FAST_EMA_PERIOD)
-    slow_ema = _ema(closes, SLOW_EMA_PERIOD)
+    fast_ema = ema(closes, FAST_EMA_PERIOD)
+    slow_ema = ema(closes, SLOW_EMA_PERIOD)
     momentum = closes[-1] / closes[-MOMENTUM_PERIOD - 1] - 1
     trend_spread = fast_ema / slow_ema - 1
     evidence: dict[str, float | int | str] = {
@@ -112,7 +112,7 @@ def evaluate_signal(
     )
 
 
-def _ema(values: list[float], period: int) -> float:
+def ema(values: list[float], period: int) -> float:
     multiplier = 2 / (period + 1)
     result = sum(values[:period]) / period
     for value in values[period:]:
