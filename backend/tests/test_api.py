@@ -418,3 +418,167 @@ def test_rolling_evaluation_api_returns_chronological_window_metrics():
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+def test_paper_trading_uses_fresh_market_data_and_simulated_costs():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    close_time = datetime.now(UTC) - timedelta(seconds=5)
+    opened = close_time - timedelta(minutes=1)
+    with Session(engine) as session:
+        candle = Candle(
+            venue="kraken_spot",
+            symbol="XBTUSD",
+            interval="1m",
+            open_time=opened,
+            close_time=close_time,
+            open=Decimal("100"),
+            high=Decimal("100"),
+            low=Decimal("100"),
+            close=Decimal("100"),
+            volume=Decimal("1"),
+            quote_volume=Decimal("0"),
+            trade_count=1,
+            taker_buy_base_volume=Decimal("0"),
+            taker_buy_quote_volume=Decimal("0"),
+            is_closed=True,
+            source="test",
+            ingested_at=close_time,
+        )
+        session.add(candle)
+        session.add(
+            ResearchSignal(
+                venue="kraken_spot",
+                symbol="XBTUSD",
+                interval="1m",
+                candle_time=opened,
+                generated_at=close_time,
+                direction="BUY",
+                reason="Test research signal",
+                entry_price=Decimal("100"),
+                evidence={},
+                rule_version="ema-momentum-v1",
+                validation_status="unvalidated",
+            )
+        )
+        session.commit()
+
+    def override_session():
+        with Session(engine) as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        market_data_provider="kraken_spot",
+        market_data_research_only=True,
+        market_data_symbol="XBTUSD",
+        market_data_interval="1m",
+    )
+    try:
+        with TestClient(app) as client:
+            buy = client.post("/api/v1/paper/trades/buy", json={"quote_budget": "1000"})
+            assert buy.status_code == 200
+            bought = buy.json()
+            assert bought["trade"]["side"] == "BUY"
+            assert bought["trade"]["signal_direction"] == "BUY"
+            assert Decimal(bought["trade"]["fee"]) > 0
+            assert Decimal(bought["trade"]["slippage"]) > 0
+            assert bought["account"]["live_orders_enabled"] is False
+            assert bought["account"]["position"] is not None
+            assert Decimal(bought["account"]["cash_balance"]) < Decimal("9000.01")
+
+            with Session(engine) as session:
+                stored_candle = session.scalar(select(Candle))
+                stored_candle.close = Decimal("110")
+                stored_candle.high = Decimal("110")
+                session.commit()
+
+            sell = client.post("/api/v1/paper/trades/sell")
+            assert sell.status_code == 200
+            sold = sell.json()
+            assert sold["trade"]["side"] == "SELL"
+            assert Decimal(sold["trade"]["realized_pnl"]) > 0
+            assert sold["account"]["position"] is None
+            assert Decimal(sold["account"]["cash_balance"]) > Decimal("10000")
+            assert len(sold["account"]["recent_trades"]) == 2
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+def test_paper_trading_rejects_stale_data_and_reset_requires_confirmation():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    stale_close = datetime.now(UTC) - timedelta(minutes=10)
+    stale_open = stale_close - timedelta(minutes=1)
+    with Session(engine) as session:
+        session.add(
+            Candle(
+                venue="kraken_spot",
+                symbol="XBTUSD",
+                interval="1m",
+                open_time=stale_open,
+                close_time=stale_close,
+                open=Decimal("100"),
+                high=Decimal("100"),
+                low=Decimal("100"),
+                close=Decimal("100"),
+                volume=Decimal("1"),
+                quote_volume=Decimal("0"),
+                trade_count=1,
+                taker_buy_base_volume=Decimal("0"),
+                taker_buy_quote_volume=Decimal("0"),
+                is_closed=True,
+                source="test",
+                ingested_at=stale_close,
+            )
+        )
+        session.commit()
+
+    def override_session():
+        with Session(engine) as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_session
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        market_data_provider="kraken_spot",
+        market_data_research_only=True,
+        market_data_symbol="XBTUSD",
+        market_data_interval="1m",
+    )
+    try:
+        with TestClient(app) as client:
+            stale_buy = client.post(
+                "/api/v1/paper/trades/buy",
+                json={"quote_budget": "100"},
+            )
+            bad_reset = client.post(
+                "/api/v1/paper/account/reset",
+                json={"initial_balance": "5000", "confirmation": "yes"},
+            )
+            reset = client.post(
+                "/api/v1/paper/account/reset",
+                json={
+                    "initial_balance": "5000",
+                    "confirmation": "RESET_PAPER_ACCOUNT",
+                },
+            )
+        assert stale_buy.status_code == 409
+        assert "stale" in stale_buy.json()["detail"].lower()
+        assert bad_reset.status_code == 422
+        assert reset.status_code == 200
+        assert Decimal(reset.json()["initial_balance"]) == Decimal("5000.000000000000")
+        assert Decimal(reset.json()["cash_balance"]) == Decimal("5000.000000000000")
+        assert reset.json()["recent_trades"] == []
+        assert reset.json()["live_orders_enabled"] is False
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()

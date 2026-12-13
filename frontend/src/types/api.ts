@@ -113,3 +113,54 @@ export type RollingEvaluation = {
   validation_status: 'unvalidated'
   disclaimer: string
 }
+
+export type PaperPosition = {
+  venue: string
+  symbol: string
+  quantity: string
+  average_entry_price: string
+  cost_basis: string
+  mark_price: string | null
+  liquidation_value: string | null
+  unrealized_pnl: string | null
+}
+
+export type PaperTrade = {
+  id: number
+  venue: string
+  symbol: string
+  interval: string
+  side: 'BUY' | 'SELL'
+  quantity: string
+  market_price: string
+  execution_price: string
+  quote_amount: string
+  fee: string
+  slippage: string
+  realized_pnl: string
+  signal_direction: ResearchSignal['direction'] | null
+  signal_candle_time: string | null
+  created_at: string
+}
+
+export type PaperAccount = {
+  id: number
+  initial_balance: string
+  cash_balance: string
+  equity: string | null
+  realized_pnl: string
+  unrealized_pnl: string | null
+  total_return_pct: string | null
+  position: PaperPosition | null
+  recent_trades: PaperTrade[]
+  market_data_as_of: string | null
+  market_data_fresh: boolean
+  fee_bps_per_side: string
+  slippage_bps_per_side: string
+  live_orders_enabled: false
+}
+
+export type PaperTradeAction = {
+  trade: PaperTrade
+  account: PaperAccount
+}

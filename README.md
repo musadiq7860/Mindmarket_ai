@@ -1,6 +1,6 @@
 # Mindmarket AI
 
-A research-first crypto market dashboard with an experimental signal prototype. It is **not an autonomous or real-money trading bot**: there is no order execution, and the signal rules have not been validated or shown to be profitable.
+A research-first crypto market dashboard with experimental signals and a local virtual paper portfolio. It is **not an autonomous or real-money trading bot**: there is no live order execution, and the signal rules have not been validated or shown to be profitable.
 
 ## What is built
 
@@ -11,6 +11,8 @@ A research-first crypto market dashboard with an experimental signal prototype. 
 - Capped-retry REST collector that records each new closed-candle signal once.
 - Experimental, explainable EMA(20)/EMA(50) and five-candle momentum baseline; signal history and dashboard display.
 - Local historical backtest, chronological holdout, and repeated-window evaluation with dashboard summaries, next-candle execution, and explicit fee/slippage assumptions.
+- Single-user local paper portfolio with manual virtual buys/sells, estimated fees and slippage, trade history, account reset, and stale-data rejection.
+- In-app notices when the observed research signal changes during the current dashboard session.
 - React, Vite, TypeScript dashboard.
 
 ## What remains / current issues
@@ -18,7 +20,8 @@ A research-first crypto market dashboard with an experimental signal prototype. 
 - This environment's system resolver returns a DNS failure for `api.kraken.com`. The app now retries that hostname through Cloudflare DNS-over-HTTPS when needed. A live poll successfully stored Kraken candles and a corresponding research signal; only the hostname lookup goes to Cloudflare, while candle traffic remains TLS-verified to Kraken.
 - Commercial data rights are unconfirmed. Public/no-key access does not establish permission for commercial use; confirm provider terms before offering data or derived signals to customers.
 - The fixed rule was evaluated on 719 daily candles across five sequential windows: 2/5 windows were positive, the mean return was +1.66%, and the median was -4.43% at default modeled costs. Only 7 trades occurred; at higher modeled costs the mean was negative. This is weak, regime-dependent evidence, not proof of an edge or future profitability.
-- Historical backfill, paper-trading simulation, alerts, ML, and exchange order execution are not implemented.
+- Market-data rights are not confirmed; the local paper account has no authentication and must not be exposed as a public or multi-user service.
+- Browser push notifications, ML training, and exchange order execution are not implemented.
 
 The UI/API should show unavailable or `NO_TRADE` when data is missing, insufficient, gapped, or stale. No synthetic market prices are used.
 
@@ -88,6 +91,14 @@ The baseline needs at least 60 recent closed candles. It emits `NO_TRADE` for in
 
 `GET /api/v1/signals/rolling-evaluation?interval=1d&limit=720&window_count=5` evaluates the fixed rule in 3–10 sequential, non-overlapping test windows. Each window gets only the prior 60 candles as indicator warm-up; each is simulated with a separate starting balance, and the reported mean/median returns are not compounded. At least 60 initial warm-up candles plus 61 test candles per window are required (365 candles for the default five windows). This is a repeated historical diagnostic, not model training, parameter tuning, or proof of future profitability.
 
+## Paper portfolio
+
+The dashboard's virtual paper portfolio starts with a local USD 10,000 balance. It supports manually entering a virtual buy budget and selling the entire open position. Simulated fills use the latest closed candle close with estimated 10 bps fees and 5 bps slippage per side; they are not order-book fills or predictions of executable prices. Paper trades are refused when the latest candle is missing, invalid, or more than three configured candle intervals old. The dashboard shows cash, estimated equity and P&L, position, market-data freshness, and recent trade history.
+
+`GET /api/v1/paper/account` reads the local account. `POST /api/v1/paper/trades/buy` accepts `{"quote_budget":"1000"}`; `POST /api/v1/paper/trades/sell` closes the entire virtual position. `POST /api/v1/paper/account/reset` accepts an `initial_balance` and the exact confirmation string `RESET_PAPER_ACCOUNT`; it erases the paper trade history and open position. All responses explicitly report `live_orders_enabled: false`. Applying the schema uses the normal `python -m alembic upgrade head` setup command.
+
+This is one local account (`id=1`), without user authentication or multi-user concurrency safeguards. Keep the API bound to a trusted local environment; do not expose it publicly. Paper results are not evidence of profitability and must not be interpreted as investment advice.
+
 ## API
 
 | Method | Path | Purpose |
@@ -101,6 +112,10 @@ The baseline needs at least 60 recent closed candles. It emits `NO_TRADE` for in
 | `GET` | `/api/v1/signals/backtest?limit=720` | Run an in-sample simulation on stored candles |
 | `GET` | `/api/v1/signals/holdout?limit=720` | Compare chronological development and holdout windows |
 | `GET` | `/api/v1/signals/rolling-evaluation?interval=1d&limit=720&window_count=5` | Evaluate a fixed rule across chronological test windows |
+| `GET` | `/api/v1/paper/account` | Read the local virtual account, position, and recent simulated trades |
+| `POST` | `/api/v1/paper/trades/buy` | Simulate a virtual buy using a USD quote budget |
+| `POST` | `/api/v1/paper/trades/sell` | Simulate selling the entire virtual position |
+| `POST` | `/api/v1/paper/account/reset` | Reset virtual balance and erase paper history after explicit confirmation |
 
 Supported candle intervals follow the provider formats; calendar-month signal evaluation is not supported.
 
@@ -124,4 +139,4 @@ npm run lint
 npm run build
 ```
 
-Signals and backtest outputs are labeled experimental and unvalidated. No trading execution is implemented.
+Signals and backtest outputs are labeled experimental and unvalidated. Paper trading is local simulation only; no real trading execution is implemented.

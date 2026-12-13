@@ -18,6 +18,15 @@ from backend.app.market_data.collector_state import collector_state
 from backend.app.market_data.kraken import KrakenSpotClient
 from backend.app.market_data.service import count_missing_intervals, interval_duration
 from backend.app.models import Candle, ResearchSignal
+from backend.app.paper_trading import (
+    PAPER_FEE_BPS,
+    PAPER_SLIPPAGE_BPS,
+    PaperTradingError,
+    get_paper_account_snapshot,
+    place_paper_buy,
+    place_paper_sell,
+    reset_paper_account,
+)
 from backend.app.schemas import (
     BacktestRead,
     CandleRead,
@@ -26,6 +35,12 @@ from backend.app.schemas import (
     DataQualityRead,
     HealthRead,
     IngestRead,
+    PaperAccountRead,
+    PaperAccountResetRequest,
+    PaperBuyRequest,
+    PaperPositionRead,
+    PaperTradeActionRead,
+    PaperTradeRead,
     ResearchSignalRead,
     RollingEvaluationRead,
 )
@@ -164,6 +179,129 @@ def _source_venue(settings: Settings) -> str:
     if settings.market_data_provider == "kraken_spot":
         return "kraken_spot"
     return "binance_spot"
+
+
+def _require_paper_market_data(settings: Settings) -> None:
+    if settings.market_data_provider == "disabled":
+        raise HTTPException(
+            status_code=503,
+            detail="Paper trading requires a configured market-data provider.",
+        )
+    if settings.market_data_provider == "kraken_spot":
+        if not settings.market_data_research_only:
+            raise HTTPException(
+                status_code=403,
+                detail="Kraken paper trading is restricted to the configured research-only mode.",
+            )
+    elif not settings.market_data_license_confirmed:
+        raise HTTPException(
+            status_code=403,
+            detail="Paper trading is disabled until the configured data-use gate is confirmed.",
+        )
+
+
+def _paper_account_read(
+    session: Session,
+    *,
+    settings: Settings,
+) -> PaperAccountRead:
+    venue = _source_venue(settings)
+    snapshot = get_paper_account_snapshot(
+        session,
+        venue=venue,
+        symbol=settings.market_data_symbol.upper(),
+        interval=settings.market_data_interval,
+    )
+    return PaperAccountRead(
+        id=snapshot.account.id,
+        initial_balance=snapshot.account.initial_balance,
+        cash_balance=snapshot.account.cash_balance,
+        equity=snapshot.equity,
+        realized_pnl=snapshot.realized_pnl,
+        unrealized_pnl=snapshot.unrealized_pnl,
+        total_return_pct=snapshot.total_return_pct,
+        position=(
+            PaperPositionRead.model_validate(snapshot.position)
+            if snapshot.position is not None
+            else None
+        ),
+        recent_trades=[
+            PaperTradeRead.model_validate(trade) for trade in snapshot.recent_trades
+        ],
+        market_data_as_of=snapshot.market_data_as_of,
+        market_data_fresh=snapshot.market_data_fresh,
+        fee_bps_per_side=PAPER_FEE_BPS,
+        slippage_bps_per_side=PAPER_SLIPPAGE_BPS,
+        live_orders_enabled=False,
+    )
+
+
+@router.get("/paper/account", response_model=PaperAccountRead)
+def paper_account(
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> PaperAccountRead:
+    return _paper_account_read(session, settings=settings)
+
+
+@router.post("/paper/account/reset", response_model=PaperAccountRead)
+def reset_paper_account_endpoint(
+    request: PaperAccountResetRequest,
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> PaperAccountRead:
+    reset_paper_account(session, initial_balance=request.initial_balance)
+    return _paper_account_read(session, settings=settings)
+
+
+@router.post("/paper/trades/buy", response_model=PaperTradeActionRead)
+def paper_buy(
+    request: PaperBuyRequest,
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> PaperTradeActionRead:
+    _require_paper_market_data(settings)
+    venue = _source_venue(settings)
+    symbol = settings.market_data_symbol.upper()
+    interval = settings.market_data_interval
+    try:
+        trade = place_paper_buy(
+            session,
+            venue=venue,
+            symbol=symbol,
+            interval=interval,
+            quote_budget=request.quote_budget,
+        )
+    except PaperTradingError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return PaperTradeActionRead(
+        trade=PaperTradeRead.model_validate(trade),
+        account=_paper_account_read(session, settings=settings),
+    )
+
+
+@router.post("/paper/trades/sell", response_model=PaperTradeActionRead)
+def paper_sell(
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> PaperTradeActionRead:
+    _require_paper_market_data(settings)
+    venue = _source_venue(settings)
+    symbol = settings.market_data_symbol.upper()
+    interval = settings.market_data_interval
+    try:
+        trade = place_paper_sell(
+            session,
+            venue=venue,
+            symbol=symbol,
+            interval=interval,
+        )
+    except PaperTradingError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return PaperTradeActionRead(
+        trade=PaperTradeRead.model_validate(trade),
+        account=_paper_account_read(session, settings=settings),
+    )
 
 
 @router.get("/signals/latest", response_model=ResearchSignalRead)

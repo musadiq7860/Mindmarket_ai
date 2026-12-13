@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   Activity,
   ArrowDownRight,
@@ -29,6 +29,7 @@ import type {
   ChronologicalHoldout,
   DataQuality,
   Health,
+  PaperAccount,
   ResearchSignal,
   RollingEvaluation,
 } from './types/api'
@@ -47,10 +48,17 @@ const navigation = [
 ]
 
 function App() {
+  const lastSignalKey = useRef<string | null>(null)
   const [health, setHealth] = useState<Health | null>(null)
   const [candles, setCandles] = useState<Candle[]>([])
   const [quality, setQuality] = useState<DataQuality | null>(null)
   const [signal, setSignal] = useState<ResearchSignal | null>(null)
+  const [paperAccount, setPaperAccount] = useState<PaperAccount | null>(null)
+  const [paperBuyBudget, setPaperBuyBudget] = useState('1000')
+  const [paperResetBalance, setPaperResetBalance] = useState('10000')
+  const [paperBusy, setPaperBusy] = useState(false)
+  const [signalNotices, setSignalNotices] = useState<Array<{ id: string; direction: string; candleTime: string | null }>>([])
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [backtest, setBacktest] = useState<Backtest | null>(null)
   const [backtestBusy, setBacktestBusy] = useState(false)
   const [holdout, setHoldout] = useState<ChronologicalHoldout | null>(null)
@@ -66,16 +74,18 @@ function App() {
     setBusy(true)
     setError(null)
     try {
-      const [nextHealth, nextCandles, nextQuality, nextSignal] = await Promise.all([
+      const [nextHealth, nextCandles, nextQuality, nextSignal, nextPaperAccount] = await Promise.all([
         api.health(),
         api.candles(),
         api.quality(),
         api.latestSignal(),
+        api.paperAccount(),
       ])
       setHealth(nextHealth)
       setCandles(nextCandles)
       setQuality(nextQuality)
       setSignal(nextSignal)
+      setPaperAccount(nextPaperAccount)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to reach the research API.')
     } finally {
@@ -88,6 +98,22 @@ function App() {
     const timer = window.setInterval(() => void refresh(), 30_000)
     return () => window.clearInterval(timer)
   }, [refresh])
+
+  useEffect(() => {
+    if (!signal) return
+    const key = signal.direction
+    if (lastSignalKey.current === null) {
+      lastSignalKey.current = key
+      return
+    }
+    if (lastSignalKey.current !== key) {
+      lastSignalKey.current = key
+      setSignalNotices((notices) => [
+        { id: `${key}:${signal.candle_time ?? signal.generated_at}`, direction: signal.direction, candleTime: signal.candle_time },
+        ...notices,
+      ].slice(0, 20))
+    }
+  }, [signal])
 
   const ingest = async () => {
     setBusy(true)
@@ -140,6 +166,53 @@ function App() {
     }
   }
 
+  const paperBuy = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setPaperBusy(true)
+    setError(null)
+    try {
+      const result = await api.paperBuy(paperBuyBudget)
+      setPaperAccount(result.account)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Paper buy failed.')
+    } finally {
+      setPaperBusy(false)
+    }
+  }
+
+  const paperSell = async () => {
+    setPaperBusy(true)
+    setError(null)
+    try {
+      const result = await api.paperSell()
+      setPaperAccount(result.account)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Paper sell failed.')
+    } finally {
+      setPaperBusy(false)
+    }
+  }
+
+  const resetPaperAccount = async () => {
+    const confirmation = window.prompt(
+      'Resetting erases the entire local paper-trade history. Type RESET_PAPER_ACCOUNT to confirm.',
+    )
+    if (confirmation === null) return
+    if (confirmation !== 'RESET_PAPER_ACCOUNT') {
+      setError('Paper account reset cancelled because the confirmation did not match.')
+      return
+    }
+    setPaperBusy(true)
+    setError(null)
+    try {
+      setPaperAccount(await api.resetPaperAccount(paperResetBalance))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Paper account reset failed.')
+    } finally {
+      setPaperBusy(false)
+    }
+  }
+
   const latest = candles[candles.length - 1]
   const previous = candles[candles.length - 2]
   const change = latest && previous ? Number(latest.close) - Number(previous.close) : null
@@ -182,14 +255,15 @@ function App() {
             <button
               aria-current={active ? 'page' : undefined}
               className={`nav-item ${active ? 'nav-item-active' : ''}`}
-              disabled={!active}
+              onClick={label === 'Paper trading' ? () => document.getElementById('paper-trading')?.scrollIntoView({ behavior: 'smooth' }) : undefined}
+              disabled={!active && label !== 'Paper trading'}
               key={label}
-              title={active ? label : `${label} — planned after Phase 1`}
+              title={active || label === 'Paper trading' ? label : `${label} — planned after Phase 1`}
               type="button"
             >
               <Icon size={17} strokeWidth={1.8} />
               <span>{label}</span>
-              {!active && <span className="nav-soon">SOON</span>}
+              {!active && label !== 'Paper trading' && <span className="nav-soon">SOON</span>}
             </button>
           ))}
         </nav>
@@ -223,9 +297,41 @@ function App() {
           <div className="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div>
           <div className="topbar-actions">
             <span className="market-mode"><span className="mode-dot" /> SPOT RESEARCH</span>
-            <button aria-label="Notifications" className="icon-button" disabled title="Notifications are not configured in Phase 1" type="button">
-              <Bell size={17} />
-            </button>
+            <div className="notification-menu">
+              <button
+                aria-expanded={notificationsOpen}
+                aria-label={`Signal notifications${signalNotices.length ? `, ${signalNotices.length} updates` : ''}`}
+                className="icon-button notification-button"
+                onClick={() => setNotificationsOpen((open) => !open)}
+                title="Signal updates observed in this session"
+                type="button"
+              >
+                <Bell size={17} />
+                {signalNotices.length > 0 && <span className="notification-count">{signalNotices.length}</span>}
+              </button>
+              {notificationsOpen && (
+                <div className="notification-popover">
+                  <div className="notification-heading">
+                    <strong>Signal updates</strong>
+                    <span>Current session</span>
+                  </div>
+                  {signalNotices.length > 0 ? (
+                    <ul>
+                      {signalNotices.map((notice) => (
+                        <li key={notice.id}>
+                          <span className={`signal-pill signal-${notice.direction.replace('_', '-').toLowerCase()}`}>{notice.direction}</span>
+                          <span>
+                            Signal changed to experimental {notice.direction}
+                            <small>{notice.candleTime ? new Date(notice.candleTime).toLocaleString() : 'No candle timestamp'}</small>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <p>No signal changes observed yet. The dashboard checks for updates every 30 seconds.</p>}
+                  <div className="notification-foot">In-app notices only; no push or exchange alerts are sent.</div>
+                </div>
+              )}
+            </div>
             <div className="topbar-divider" />
             <div className="exchange-chip"><span className="exchange-glyph">K</span> Kraken Spot <ChevronDown size={14} /></div>
           </div>
@@ -513,6 +619,136 @@ function App() {
             </div>
           </section>
 
+          <section aria-labelledby="paper-trading-title" className="panel paper-panel" id="paper-trading">
+            <div className="panel-header compact">
+              <div>
+                <h2 id="paper-trading-title">Virtual paper portfolio</h2>
+                <p className="panel-subtitle">Manual simulation only · no exchange orders</p>
+              </div>
+              <span className={`health-pill ${paperAccount?.market_data_fresh ? 'health-ok' : 'health-warn'}`}>
+                <span className="health-dot" />
+                {paperAccount?.market_data_fresh ? 'Fresh market data' : 'Stale or missing data'}
+              </span>
+            </div>
+
+            <div className="paper-notice" role="note">
+              <ShieldCheck size={14} />
+              Virtual fills use the latest closed candle with estimated fees and slippage. This is not a real-money account.
+              {paperAccount?.live_orders_enabled === false && ' Live orders are disabled.'}
+            </div>
+
+            <div className="paper-metrics">
+              <PaperMetric label="Portfolio equity" value={paperAccount?.equity ? formatPrice(paperAccount.equity) : '—'} />
+              <PaperMetric label="Available cash" value={paperAccount ? formatPrice(paperAccount.cash_balance) : '—'} />
+              <PaperMetric
+                label="Total return"
+                value={paperAccount?.total_return_pct !== null && paperAccount?.total_return_pct !== undefined
+                  ? `${Number(paperAccount.total_return_pct).toFixed(2)}%`
+                  : '—'}
+                tone={paperAccount?.total_return_pct === null || paperAccount?.total_return_pct === undefined
+                  ? undefined
+                  : Number(paperAccount.total_return_pct) >= 0 ? 'positive' : 'negative'}
+              />
+              <PaperMetric
+                label="Realized / unrealized P&L"
+                value={paperAccount?.unrealized_pnl !== null && paperAccount?.unrealized_pnl !== undefined
+                  ? `${formatPrice(paperAccount.realized_pnl)} / ${formatPrice(paperAccount.unrealized_pnl)}`
+                  : `${paperAccount ? formatPrice(paperAccount.realized_pnl) : '—'} / —`}
+              />
+            </div>
+
+            <div className="paper-detail-grid">
+              <div className="paper-position">
+                <div className="paper-subheading">Open position</div>
+                {paperAccount?.position ? (
+                  <div className="paper-position-values">
+                    <span>Quantity<strong>{Number(paperAccount.position.quantity).toFixed(8)} XBT</strong></span>
+                    <span>Average entry<strong>{formatPrice(paperAccount.position.average_entry_price)}</strong></span>
+                    <span>Estimated liquidation<strong>{paperAccount.position.liquidation_value ? formatPrice(paperAccount.position.liquidation_value) : '—'}</strong></span>
+                    <span>Unrealized P&L<strong className={Number(paperAccount.position.unrealized_pnl ?? 0) >= 0 ? 'positive' : 'negative'}>
+                      {paperAccount.position.unrealized_pnl ? formatPrice(paperAccount.position.unrealized_pnl) : '—'}
+                    </strong></span>
+                  </div>
+                ) : <p className="paper-empty">No open virtual position.</p>}
+                <p className="paper-data-time">
+                  {paperAccount?.market_data_as_of
+                    ? `Market data as of ${new Date(paperAccount.market_data_as_of).toLocaleString()}`
+                    : 'No closed market candle is available.'}
+                </p>
+              </div>
+
+              <div className="paper-controls">
+                <div className="paper-subheading">Simulated actions</div>
+                <form className="paper-buy-form" onSubmit={(event) => void paperBuy(event)}>
+                  <label htmlFor="paper-buy-budget">Buy budget · USD</label>
+                  <div className="paper-buy-controls">
+                    <input
+                      id="paper-buy-budget"
+                      min="0.01"
+                      onChange={(event) => setPaperBuyBudget(event.target.value)}
+                      required
+                      step="0.01"
+                      type="number"
+                      value={paperBuyBudget}
+                    />
+                    <button className="button button-primary" disabled={!providerEnabled || !paperAccount?.market_data_fresh || paperBusy} type="submit">
+                      {paperBusy ? 'Working…' : 'Paper buy'}
+                    </button>
+                  </div>
+                </form>
+                <button
+                  className="button button-secondary paper-sell-button"
+                  disabled={!providerEnabled || !paperAccount?.market_data_fresh || !paperAccount?.position || paperBusy}
+                  onClick={() => void paperSell()}
+                  type="button"
+                >
+                  Sell entire virtual position
+                </button>
+                <div className="paper-costs">
+                  Estimated costs: {paperAccount?.fee_bps_per_side ?? '10'} bps fee + {paperAccount?.slippage_bps_per_side ?? '5'} bps slippage per side.
+                </div>
+              </div>
+            </div>
+
+            <div className="paper-history-header">
+              <div className="paper-subheading">Recent simulated trades</div>
+              <div className="paper-reset-control">
+                <label htmlFor="paper-reset-balance">Reset balance</label>
+                <input
+                  id="paper-reset-balance"
+                  min="0.01"
+                  onChange={(event) => setPaperResetBalance(event.target.value)}
+                  step="0.01"
+                  type="number"
+                  value={paperResetBalance}
+                />
+                <button className="button button-secondary" disabled={paperBusy} onClick={() => void resetPaperAccount()} type="button">
+                  Reset history
+                </button>
+              </div>
+            </div>
+            {paperAccount?.recent_trades.length ? (
+              <div className="paper-trade-list">
+                {paperAccount.recent_trades.slice(0, 10).map((trade) => (
+                  <div className="paper-trade-row" key={trade.id}>
+                    <span className={`paper-trade-side ${trade.side.toLowerCase()}`}>{trade.side}</span>
+                    <span>{new Date(trade.created_at).toLocaleString()}</span>
+                    <span>{Number(trade.quantity).toFixed(8)} XBT</span>
+                    <span>{formatPrice(trade.execution_price)}</span>
+                    <span className="paper-trade-signal">{trade.signal_direction ? `Signal: ${trade.signal_direction}` : 'No matching signal'}</span>
+                    <strong className={trade.realized_pnl === '0' ? '' : Number(trade.realized_pnl) >= 0 ? 'positive' : 'negative'}>
+                      {trade.side === 'SELL' ? formatPrice(trade.realized_pnl) : '—'}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+            ) : <p className="paper-empty">No simulated trades yet.</p>}
+            <p className="paper-disclaimer">
+              Research simulator only. Candle-close prices are not executable quotes; estimated costs and fills may differ materially from exchange trading.
+              Signals and historical tests remain unvalidated and do not establish profitability.
+            </p>
+          </section>
+
           <footer className="page-footer">
             <span><ShieldCheck size={14} /> Research environment · no real-money execution</span>
             <span><span className="footer-dot" /> {health?.market_data.status === 'available' ? 'All configured systems operational' : 'Awaiting live market data'}</span>
@@ -530,6 +766,15 @@ function HealthRow({ label, state, detail }: { label: string; state: string; det
       <span className={`service-icon ${available ? 'service-ok' : 'service-warn'}`}><span /></span>
       <span className="health-copy"><strong>{label}</strong><small>{detail}</small></span>
       <span className={`service-state ${available ? 'state-ok' : 'state-warn'}`}>{state}</span>
+    </div>
+  )
+}
+
+function PaperMetric({ label, value, tone }: { label: string; value: string; tone?: 'positive' | 'negative' }) {
+  return (
+    <div className="paper-metric">
+      <span>{label}</span>
+      <strong className={tone ?? ''}>{value}</strong>
     </div>
   )
 }

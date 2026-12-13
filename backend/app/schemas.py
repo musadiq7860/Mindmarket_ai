@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class CandleRead(BaseModel):
@@ -156,3 +156,88 @@ class RollingEvaluationRead(BaseModel):
     windows: list[BacktestRead]
     validation_status: Literal["unvalidated"] = "unvalidated"
     disclaimer: str
+
+
+class PaperBuyRequest(BaseModel):
+    quote_budget: Decimal = Field(gt=0, le=Decimal("1000000000"))
+
+
+class PaperAccountResetRequest(BaseModel):
+    initial_balance: Decimal = Field(gt=0, le=Decimal("1000000000"))
+    confirmation: Literal["RESET_PAPER_ACCOUNT"]
+
+
+class PaperPositionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    venue: str
+    symbol: str
+    quantity: Decimal
+    average_entry_price: Decimal
+    cost_basis: Decimal
+    mark_price: Decimal | None
+    liquidation_value: Decimal | None
+    unrealized_pnl: Decimal | None
+
+
+class PaperTradeRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    venue: str
+    symbol: str
+    interval: str
+    side: Literal["BUY", "SELL"]
+    quantity: Decimal
+    market_price: Decimal
+    execution_price: Decimal
+    quote_amount: Decimal
+    fee: Decimal
+    slippage: Decimal
+    realized_pnl: Decimal
+    signal_direction: Literal["BUY", "SELL", "HOLD", "NO_TRADE"] | None
+    signal_candle_time: datetime | None
+    created_at: datetime
+
+    @field_validator("signal_candle_time", "created_at")
+    @classmethod
+    def normalize_paper_trade_timestamp(
+        cls,
+        value: datetime | None,
+    ) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
+
+class PaperAccountRead(BaseModel):
+    id: int
+    initial_balance: Decimal
+    cash_balance: Decimal
+    equity: Decimal | None
+    realized_pnl: Decimal
+    unrealized_pnl: Decimal | None
+    total_return_pct: Decimal | None
+    position: PaperPositionRead | None
+    recent_trades: list[PaperTradeRead]
+    market_data_as_of: datetime | None
+    market_data_fresh: bool
+    fee_bps_per_side: Decimal
+    slippage_bps_per_side: Decimal
+    live_orders_enabled: Literal[False] = False
+
+    @field_validator("market_data_as_of")
+    @classmethod
+    def normalize_paper_market_timestamp(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value.astimezone(UTC)
+
+
+class PaperTradeActionRead(BaseModel):
+    trade: PaperTradeRead
+    account: PaperAccountRead

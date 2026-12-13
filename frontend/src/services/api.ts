@@ -4,6 +4,8 @@ import type {
   ChronologicalHoldout,
   DataQuality,
   Health,
+  PaperAccount,
+  PaperTradeAction,
   ResearchSignal,
   RollingEvaluation,
 } from '../types/api'
@@ -33,6 +35,21 @@ export const api = {
   candles: () => request<Candle[]>('/market/candles?symbol=XBTUSD&interval=1m&limit=300'),
   quality: () => request<DataQuality>('/market/quality?symbol=XBTUSD&interval=1m&limit=1000'),
   latestSignal: () => request<ResearchSignal>('/signals/latest'),
+  paperAccount: () => request<PaperAccount>('/paper/account'),
+  paperBuy: (quoteBudget: string) =>
+    request<PaperTradeAction>('/paper/trades/buy', {
+      method: 'POST',
+      body: JSON.stringify({ quote_budget: quoteBudget }),
+    }),
+  paperSell: () => request<PaperTradeAction>('/paper/trades/sell', { method: 'POST' }),
+  resetPaperAccount: (initialBalance: string) =>
+    request<PaperAccount>('/paper/account/reset', {
+      method: 'POST',
+      body: JSON.stringify({
+        initial_balance: initialBalance,
+        confirmation: 'RESET_PAPER_ACCOUNT',
+      }),
+    }),
   backtest: (interval = '1m') =>
     request<Backtest>(`/signals/backtest?interval=${encodeURIComponent(interval)}`),
   holdout: (interval = '1m') =>
