@@ -54,6 +54,7 @@ export type FuturesSetup = {
   interval: string
   direction: 'LONG' | 'SHORT' | 'NO_TRADE'
   setup_type: 'DAY TRADE' | 'NO TRADE'
+  validation_status: 'disabled'
   rule_version: string
   candle_time: string | null
   generated_at: string
@@ -71,6 +72,134 @@ export type FuturesSetup = {
   leverage_notice: string
   sizing_notice: string
   disclaimer: string
+  live_orders_enabled: false
+}
+
+export type MLEvaluation = {
+  venue: string
+  symbol: string
+  interval: string
+  model_version: string
+  candle_count: number
+  feature_sample_count: number
+  training_sample_count: number
+  holdout_sample_count: number
+  training_start_time: string
+  training_end_time: string
+  holdout_start_time: string
+  holdout_end_time: string
+  holdout_accuracy_pct: number
+  majority_baseline_accuracy_pct: number
+  balanced_accuracy_pct: number | null
+  up_predictions: number
+  down_predictions: number
+  validation_status: 'unvalidated'
+  disclaimer: string
+}
+
+export type FuturesBacktestWindow = {
+  start_time: string
+  end_time: string
+  evaluation_candles: number
+  completed_trades: number
+  winning_trades: number
+  total_return_pct: number
+  buy_and_hold_return_pct: number
+  max_drawdown_pct: number
+  fees_paid: number
+  slippage_paid: number
+  funding_paid: number
+  profit_factor: number | null
+}
+
+export type FuturesWalkForward = {
+  venue: 'binance_usdm_futures'
+  symbol: string
+  interval: string
+  rule_version: string
+  candle_count: number
+  funding_rate_count: number
+  initial_balance: number
+  fee_bps_per_side: number
+  slippage_bps_per_side: number
+  window_count: number
+  positive_windows: number
+  mean_return_pct: number
+  median_return_pct: number
+  mean_buy_and_hold_return_pct: number
+  total_trades: number
+  windows: FuturesBacktestWindow[]
+  validation_status: 'unvalidated'
+  disclaimer: string
+}
+
+export type FuturesSMA200Period = {
+  start_time: string
+  end_time: string
+  total_return_pct: number
+  buy_and_hold_return_pct: number
+  max_drawdown_pct: number
+  position_changes: number
+  exposure_pct: number
+  fees_paid: number
+  slippage_paid: number
+  funding_paid: number
+}
+
+export type FuturesSMA200Evaluation = {
+  venue: 'binance_usdm_futures'
+  symbol: string
+  interval: '1d'
+  rule_version: string
+  candle_count: number
+  funding_rate_count: number
+  split_time: string
+  initial_balance: number
+  fee_bps_per_side: number
+  slippage_bps_per_side: number
+  development: FuturesSMA200Period
+  holdout: FuturesSMA200Period
+  stressed_holdout: FuturesSMA200Period
+  full_sample: FuturesSMA200Period
+  validation_status: 'unvalidated'
+  disclaimer: string
+}
+
+export type PaperRiskScenario = {
+  risk_budget: string
+  unit_risk: string
+  quantity: string
+  notional: string
+  initial_margin: string
+  estimated_loss_at_stop: string
+  stop_loss_percent_of_initial_margin: string
+  theoretical_margin_exhaustion_price: string
+  stop_loss_beyond_theoretical_margin_exhaustion: boolean
+  initial_margin_exceeds_equity: boolean
+  disclaimer: string
+  live_orders_enabled: false
+}
+
+export type TestnetStatus = {
+  venue: 'binance_usdm_testnet'
+  symbol: string
+  trading_enabled: boolean
+  credentials_configured: boolean
+  can_submit_orders: boolean
+  maximum_order_notional_usdt: string
+  live_orders_enabled: false
+}
+
+export type TestnetOrder = {
+  venue: 'binance_usdm_testnet'
+  order_id: number
+  client_order_id: string
+  symbol: string
+  side: 'BUY' | 'SELL'
+  status: string
+  order_type: string
+  quantity: string
+  price: string
   live_orders_enabled: false
 }
 

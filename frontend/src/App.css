@@ -1392,6 +1392,117 @@ p {
   font-size: 8px;
 }
 
+.ml-evaluation-panel,
+.risk-calculator-panel,
+.testnet-panel {
+  margin-top: 12px;
+  padding: 14px;
+}
+
+.ml-evaluation-panel,
+.risk-calculator-panel,
+.testnet-panel {
+  scroll-margin-top: 14px;
+}
+
+.ml-intro,
+.testnet-notice {
+  margin-top: 10px;
+  color: #9eacbd;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.risk-calculator-form,
+.testnet-order-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+  gap: 9px;
+  margin-top: 12px;
+}
+
+.risk-calculator-form label,
+.testnet-order-form label {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  color: #8390a0;
+  font-size: 8px;
+}
+
+.risk-calculator-form input,
+.risk-calculator-form select,
+.testnet-order-form input,
+.testnet-order-form select {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid #27313e;
+  border-radius: 5px;
+  background: #121820;
+  color: #dce5f1;
+  font: inherit;
+}
+
+.risk-calculator-form .button,
+.testnet-order-form .button {
+  min-height: 31px;
+  justify-self: start;
+  padding: 7px 9px;
+  font-size: 8px;
+}
+
+.testnet-confirmation {
+  grid-column: span 2;
+}
+
+.calculator-error,
+.risk-warning {
+  margin-top: 10px;
+  color: #ffafb2;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.risk-warning {
+  padding: 9px;
+  border: 1px solid #6b3b40;
+  border-radius: 6px;
+  background: #271619;
+}
+
+.testnet-notice {
+  padding: 9px;
+  border: 1px solid #3b392b;
+  border-radius: 6px;
+  background: #1c1b15;
+  color: #c6b887;
+}
+
+.testnet-order-result {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px solid #252f3c;
+  border-radius: 6px;
+  color: #aab5c4;
+  font-size: 9px;
+}
+
+.testnet-order-result strong {
+  color: #dce5f1;
+}
+
+.testnet-order-result .button {
+  margin-left: auto;
+  padding: 6px 8px;
+  font-size: 8px;
+}
+
 .panel-header.compact {
   align-items: center;
 }
@@ -1717,6 +1828,11 @@ p {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .risk-calculator-form,
+  .testnet-order-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .paper-trade-row {
     grid-template-columns: 42px minmax(100px, 1fr) minmax(80px, 1fr) minmax(80px, 1fr);
   }
@@ -1862,6 +1978,15 @@ p {
 
   .futures-signal-template {
     grid-template-columns: 1fr;
+  }
+
+  .risk-calculator-form,
+  .testnet-order-form {
+    grid-template-columns: 1fr;
+  }
+
+  .testnet-confirmation {
+    grid-column: auto;
   }
 
   .paper-panel > .panel-header {

@@ -1,7 +1,8 @@
+from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,6 +34,14 @@ class Settings(BaseSettings):
     futures_market_data_base_url: str = "https://fapi.binance.com"
     futures_market_symbol: str = "BTCUSDT"
     futures_market_interval: Literal["5m"] = "5m"
+    futures_testnet_trading_enabled: bool = False
+    binance_futures_testnet_api_key: SecretStr | None = None
+    binance_futures_testnet_api_secret: SecretStr | None = None
+    futures_testnet_max_order_notional_usdt: Decimal = Field(
+        default=Decimal("250"),
+        gt=0,
+        le=Decimal("250"),
+    )
 
 
 @lru_cache

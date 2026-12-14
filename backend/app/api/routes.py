@@ -1,4 +1,5 @@
 import logging
+from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import lru_cache
 
@@ -15,6 +16,11 @@ from backend.app.market_data.binance import (
     BinanceUsdMFuturesClient,
     ProviderError,
 )
+from backend.app.market_data.binance_testnet import (
+    TESTNET_MAX_ORDER_NOTIONAL_USDT,
+    TESTNET_SYMBOL,
+    BinanceUsdMFuturesTestnetClient,
+)
 from backend.app.market_data.collector import collect_latest_candles
 from backend.app.market_data.collector_state import collector_state
 from backend.app.market_data.kraken import KrakenSpotClient
@@ -29,24 +35,35 @@ from backend.app.paper_trading import (
     place_paper_sell,
     reset_paper_account,
 )
+from backend.app.risk_calculator import calculate_paper_risk
 from backend.app.schemas import (
     BacktestRead,
     CandleRead,
     ChronologicalHoldoutRead,
     ComponentHealth,
     DataQualityRead,
+    FuturesBacktestWindowRead,
     FuturesSetupRead,
+    FuturesSMA200EvaluationRead,
+    FuturesWalkForwardRead,
     HealthRead,
     IngestRead,
     MarketTickerRead,
+    MLEvaluationRead,
     PaperAccountRead,
     PaperAccountResetRequest,
     PaperBuyRequest,
     PaperPositionRead,
+    PaperRiskRead,
+    PaperRiskRequest,
     PaperTradeActionRead,
     PaperTradeRead,
     ResearchSignalRead,
     RollingEvaluationRead,
+    TestnetCancelRequest,
+    TestnetLimitOrderRequest,
+    TestnetOrderRead,
+    TestnetStatusRead,
 )
 from backend.app.signals.backtest import (
     BacktestResult,
@@ -56,11 +73,31 @@ from backend.app.signals.backtest import (
     run_rolling_evaluation,
 )
 from backend.app.signals.engine import RULE_VERSION
-from backend.app.signals.futures_setup import evaluate_futures_setup
+from backend.app.signals.futures_backtest import (
+    DEFAULT_FEE_BPS,
+    DEFAULT_INITIAL_BALANCE,
+    DEFAULT_SLIPPAGE_BPS,
+    FuturesWalkForwardResult,
+    run_futures_walk_forward,
+)
+from backend.app.signals.futures_setup import (
+    FUTURES_SETUP_RULE_VERSION,
+    evaluate_futures_setup,
+)
+from backend.app.signals.futures_sma200 import (
+    SMA200_RULE_VERSION,
+    run_daily_sma200_evaluation,
+)
+from backend.app.signals.ml_evaluation import evaluate_next_candle_direction
 from backend.app.signals.service import record_latest_signal
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+FUTURES_SIGNALS_DISABLED_REASON = (
+    "Trade signals are disabled: this rule lost in each of five windows in a "
+    "six-month historical evaluation. Redesign and independent validation are "
+    "required before considering any trade levels."
+)
 
 
 def market_data_status(settings: Settings) -> ComponentHealth:
@@ -281,6 +318,54 @@ def _paper_account_read(
     )
 
 
+def _binance_testnet_client(settings: Settings) -> BinanceUsdMFuturesTestnetClient:
+    api_key = settings.binance_futures_testnet_api_key
+    api_secret = settings.binance_futures_testnet_api_secret
+    if (
+        api_key is None
+        or api_secret is None
+        or not api_key.get_secret_value().strip()
+        or not api_secret.get_secret_value().strip()
+    ):
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Binance Futures Testnet credentials are not configured in the backend .env."
+            ),
+        )
+    return BinanceUsdMFuturesTestnetClient(
+        api_key=api_key.get_secret_value(),
+        api_secret=api_secret.get_secret_value(),
+        timeout_seconds=settings.market_data_timeout_seconds,
+    )
+
+
+def _require_testnet_orders(settings: Settings) -> None:
+    if not settings.futures_testnet_trading_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Testnet order submission is disabled. Review the testnet setup before enabling it."
+            ),
+        )
+    if not _testnet_credentials_configured(settings):
+        raise HTTPException(
+            status_code=503,
+            detail="Binance Futures Testnet credentials are not configured in the backend .env.",
+        )
+
+
+def _testnet_credentials_configured(settings: Settings) -> bool:
+    api_key = settings.binance_futures_testnet_api_key
+    api_secret = settings.binance_futures_testnet_api_secret
+    return bool(
+        api_key is not None
+        and api_secret is not None
+        and api_key.get_secret_value().strip()
+        and api_secret.get_secret_value().strip()
+    )
+
+
 @router.get("/paper/account", response_model=PaperAccountRead)
 def paper_account(
     session: Session = Depends(get_session),
@@ -351,33 +436,342 @@ async def latest_futures_setup(
     except ProviderError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
     setup = evaluate_futures_setup(candles, symbol=symbol, interval=interval)
+    signals_disabled = setup.direction != "NO_TRADE"
     return FuturesSetupRead(
         venue="binance_usdm_futures",
         symbol=setup.symbol,
         interval=setup.interval,
-        direction=setup.direction,
-        setup_type="DAY TRADE" if setup.direction in {"LONG", "SHORT"} else "NO TRADE",
+        direction="NO_TRADE" if signals_disabled else setup.direction,
+        setup_type="NO TRADE",
         rule_version=setup.rule_version,
         candle_time=setup.candle_time,
         generated_at=setup.generated_at,
         valid_until=setup.valid_until,
         reference_price=setup.reference_price,
         atr=setup.atr,
-        entry_low=setup.entry_low,
-        entry_high=setup.entry_high,
-        target_1=setup.target_1,
-        target_2=setup.target_2,
-        target_3=setup.target_3,
-        stop_loss=setup.stop_loss,
-        reason=setup.reason,
+        entry_low=None if signals_disabled else setup.entry_low,
+        entry_high=None if signals_disabled else setup.entry_high,
+        target_1=None if signals_disabled else setup.target_1,
+        target_2=None if signals_disabled else setup.target_2,
+        target_3=None if signals_disabled else setup.target_3,
+        stop_loss=None if signals_disabled else setup.stop_loss,
+        reason=FUTURES_SIGNALS_DISABLED_REASON if signals_disabled else setup.reason,
         leverage_notice="No leverage is recommended or applied; futures carry liquidation risk.",
         sizing_notice="Position sizing is not calculated. Use only a demo account.",
         disclaimer=(
-            "Experimental futures research output only. ATR levels are formula-based examples, "
-            "not recommendations, forecasts, or validated targets. No live orders are sent."
+            "The signal rule is disabled after a severely negative historical evaluation. "
+            "No levels are actionable, no profitability is established, and no live orders "
+            "are sent."
         ),
         live_orders_enabled=False,
     )
+
+
+@router.post("/signals/futures/backtest", response_model=FuturesWalkForwardRead)
+async def futures_walk_forward_backtest(
+    limit: int = Query(default=52_560, ge=26_280, le=210_000),
+    window_count: int = Query(default=5, ge=3, le=10),
+    initial_balance: float = Query(
+        default=DEFAULT_INITIAL_BALANCE,
+        gt=0,
+        le=1_000_000_000,
+    ),
+    fee_bps: float = Query(default=DEFAULT_FEE_BPS, ge=0, le=100),
+    slippage_bps: float = Query(default=DEFAULT_SLIPPAGE_BPS, ge=0, le=100),
+    settings: Settings = Depends(get_settings),
+) -> FuturesWalkForwardRead:
+    _require_futures_market_data(settings)
+    symbol = settings.futures_market_symbol.upper()
+    interval = settings.futures_market_interval
+    client = _binance_futures_client(settings)
+    try:
+        candles = await client.fetch_historical_candles(symbol, interval, limit)
+        if not candles:
+            raise HTTPException(
+                status_code=502,
+                detail="Binance returned no historical futures candles for evaluation.",
+            )
+        start_time_ms = int(candles[0].open_time.timestamp() * 1000)
+        end_time_ms = int(candles[-1].close_time.timestamp() * 1000)
+        funding_rates = await client.fetch_historical_funding_rates(
+            symbol,
+            start_time_ms=start_time_ms,
+            end_time_ms=end_time_ms,
+        )
+        result = run_futures_walk_forward(
+            candles,
+            funding_rates,
+            symbol=symbol,
+            interval=interval,
+            initial_balance=initial_balance,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+            window_count=window_count,
+        )
+    except ProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return _futures_walk_forward_read(
+        result,
+        symbol=symbol,
+        interval=interval,
+        initial_balance=initial_balance,
+        fee_bps=fee_bps,
+        slippage_bps=slippage_bps,
+    )
+
+
+@router.post(
+    "/signals/futures/sma200/evaluation",
+    response_model=FuturesSMA200EvaluationRead,
+)
+async def futures_sma200_evaluation(
+    limit: int = Query(default=1_828, ge=1_825, le=3_650),
+    initial_balance: float = Query(
+        default=10_000,
+        gt=0,
+        le=1_000_000_000,
+    ),
+    fee_bps: float = Query(default=5, ge=0, le=100),
+    slippage_bps: float = Query(default=2, ge=0, le=100),
+    settings: Settings = Depends(get_settings),
+) -> FuturesSMA200EvaluationRead:
+    _require_futures_market_data(settings)
+    symbol = settings.futures_market_symbol.upper()
+    client = _binance_futures_client(settings)
+    try:
+        downloaded = await client.fetch_historical_candles(symbol, "1d", limit)
+        candles = [
+            candle for candle in downloaded if candle.close_time <= datetime.now(UTC)
+        ]
+        if not candles:
+            raise HTTPException(
+                status_code=502,
+                detail="Binance returned no closed daily candles for SMA200 evaluation.",
+            )
+        funding_rates = await client.fetch_historical_funding_rates(
+            symbol,
+            start_time_ms=int(candles[0].open_time.timestamp() * 1000),
+            end_time_ms=int(candles[-1].close_time.timestamp() * 1000),
+        )
+        result = run_daily_sma200_evaluation(
+            candles,
+            funding_rates,
+            initial_balance=initial_balance,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+        )
+    except ProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    return FuturesSMA200EvaluationRead(
+        symbol=symbol,
+        rule_version=SMA200_RULE_VERSION,
+        candle_count=result.candle_count,
+        funding_rate_count=result.funding_rate_count,
+        split_time=result.split_time,
+        initial_balance=result.initial_balance,
+        fee_bps_per_side=result.fee_bps_per_side,
+        slippage_bps_per_side=result.slippage_bps_per_side,
+        development=asdict(result.development),
+        holdout=asdict(result.holdout),
+        stressed_holdout=asdict(result.stressed_holdout),
+        full_sample=asdict(result.full_sample),
+        disclaimer=(
+            "Fixed daily close-above-SMA200 long/flat rule, with decisions executed at the "
+            "next daily open, 1x notional, historical funding, fees and slippage. Missing "
+            "funding mark prices use the daily open as a proxy. The last 20% is a single "
+            "chronological holdout; this simulation does not establish a trading edge or "
+            "validate live fills. No trade signal or live order is emitted."
+        ),
+    )
+
+
+def _futures_walk_forward_read(
+    result: FuturesWalkForwardResult,
+    *,
+    symbol: str,
+    interval: str,
+    initial_balance: float,
+    fee_bps: float,
+    slippage_bps: float,
+) -> FuturesWalkForwardRead:
+    return FuturesWalkForwardRead(
+        symbol=symbol,
+        interval=interval,
+        rule_version=FUTURES_SETUP_RULE_VERSION,
+        candle_count=result.candle_count,
+        funding_rate_count=result.funding_rate_count,
+        initial_balance=initial_balance,
+        fee_bps_per_side=fee_bps,
+        slippage_bps_per_side=slippage_bps,
+        window_count=result.window_count,
+        positive_windows=result.positive_windows,
+        mean_return_pct=result.mean_return_pct,
+        median_return_pct=result.median_return_pct,
+        mean_buy_and_hold_return_pct=result.mean_buy_and_hold_return_pct,
+        total_trades=result.total_trades,
+        windows=[
+            FuturesBacktestWindowRead.model_validate(asdict(window))
+            for window in result.windows
+        ],
+        disclaimer=(
+            "Fixed, untuned experimental rule evaluated in five chronological windows on "
+            "1x notional with next-candle limit-entry assumptions, stop-first handling when "
+            "both stop and target touch, taker fees, slippage, and historical funding. This "
+            "simplified OHLC simulation is not an executable-fill model or proof of future "
+            "profitability. No parameters were optimized on these windows."
+        ),
+    )
+
+
+@router.post("/signals/ml/train", response_model=MLEvaluationRead)
+def train_ml_research_model(
+    interval: str | None = Query(default=None, min_length=2, max_length=4),
+    limit: int = Query(default=1000, ge=240, le=5000),
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> MLEvaluationRead:
+    research_interval = interval or settings.market_data_interval
+    if research_interval not in SUPPORTED_INTERVALS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unsupported candle interval: {research_interval}",
+        )
+    statement = (
+        select(Candle)
+        .where(
+            Candle.venue == _source_venue(settings),
+            Candle.symbol == settings.market_data_symbol.upper(),
+            Candle.interval == research_interval,
+            Candle.is_closed.is_(True),
+        )
+        .order_by(Candle.open_time.desc())
+        .limit(limit)
+    )
+    candles = latest_contiguous_candles(list(reversed(session.scalars(statement).all())))
+    try:
+        result = evaluate_next_candle_direction(candles)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return MLEvaluationRead(
+        venue=_source_venue(settings),
+        symbol=settings.market_data_symbol.upper(),
+        interval=research_interval,
+        model_version=result.model_version,
+        candle_count=result.candle_count,
+        feature_sample_count=result.feature_sample_count,
+        training_sample_count=result.training_sample_count,
+        holdout_sample_count=result.holdout_sample_count,
+        training_start_time=result.training_start_time,
+        training_end_time=result.training_end_time,
+        holdout_start_time=result.holdout_start_time,
+        holdout_end_time=result.holdout_end_time,
+        holdout_accuracy_pct=result.holdout_accuracy_pct,
+        majority_baseline_accuracy_pct=result.majority_baseline_accuracy_pct,
+        balanced_accuracy_pct=result.balanced_accuracy_pct,
+        up_predictions=result.up_predictions,
+        down_predictions=result.down_predictions,
+        disclaimer=(
+            "A logistic-regression classifier was fit only to the earlier 80% of these "
+            "historical samples and measured on the later 20%. Accuracy describes next-candle "
+            "direction classification, not probability of profit. The holdout is one limited "
+            "historical test; no model is saved or used for live signals or orders."
+        ),
+    )
+
+
+@router.post("/paper/risk-scenario", response_model=PaperRiskRead)
+def paper_risk_scenario(request: PaperRiskRequest) -> PaperRiskRead:
+    result = calculate_paper_risk(request)
+    return PaperRiskRead(
+        risk_budget=result.risk_budget,
+        unit_risk=result.unit_risk,
+        quantity=result.quantity,
+        notional=result.notional,
+        initial_margin=result.initial_margin,
+        estimated_loss_at_stop=result.estimated_loss_at_stop,
+        stop_loss_percent_of_initial_margin=result.stop_loss_percent_of_initial_margin,
+        theoretical_margin_exhaustion_price=result.theoretical_margin_exhaustion_price,
+        stop_loss_beyond_theoretical_margin_exhaustion=(
+            result.stop_loss_beyond_theoretical_margin_exhaustion
+        ),
+        initial_margin_exceeds_equity=result.initial_margin_exceeds_equity,
+        disclaimer=result.disclaimer,
+    )
+
+
+@router.get("/futures/testnet/status", response_model=TestnetStatusRead)
+def futures_testnet_status(
+    settings: Settings = Depends(get_settings),
+) -> TestnetStatusRead:
+    credentials_configured = _testnet_credentials_configured(settings)
+    return TestnetStatusRead(
+        symbol=TESTNET_SYMBOL,
+        trading_enabled=settings.futures_testnet_trading_enabled,
+        credentials_configured=credentials_configured,
+        can_submit_orders=settings.futures_testnet_trading_enabled and credentials_configured,
+        maximum_order_notional_usdt=min(
+            settings.futures_testnet_max_order_notional_usdt,
+            TESTNET_MAX_ORDER_NOTIONAL_USDT,
+        ),
+    )
+
+
+@router.post("/futures/testnet/orders", response_model=TestnetOrderRead)
+async def place_futures_testnet_order(
+    request: TestnetLimitOrderRequest,
+    settings: Settings = Depends(get_settings),
+) -> TestnetOrderRead:
+    _require_testnet_orders(settings)
+    maximum_notional = min(
+        settings.futures_testnet_max_order_notional_usdt,
+        TESTNET_MAX_ORDER_NOTIONAL_USDT,
+    )
+    if request.quantity * request.price > maximum_notional:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Testnet limit orders are capped at {maximum_notional} USDT notional.",
+        )
+    client = _binance_testnet_client(settings)
+    try:
+        order = await client.place_limit_order(
+            symbol=TESTNET_SYMBOL,
+            side=request.side,
+            quantity=request.quantity,
+            price=request.price,
+        )
+    except ProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return TestnetOrderRead(**order)
+
+
+@router.post(
+    "/futures/testnet/orders/{order_id}/cancel",
+    response_model=TestnetOrderRead,
+)
+async def cancel_futures_testnet_order(
+    order_id: int,
+    request: TestnetCancelRequest,
+    settings: Settings = Depends(get_settings),
+) -> TestnetOrderRead:
+    _require_testnet_orders(settings)
+    client = _binance_testnet_client(settings)
+    try:
+        order = await client.cancel_order(
+            symbol=TESTNET_SYMBOL,
+            order_id=order_id,
+        )
+    except ProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return TestnetOrderRead(**order)
 
 
 @router.post("/paper/account/reset", response_model=PaperAccountRead)

@@ -28,12 +28,18 @@ import type {
   Candle,
   ChronologicalHoldout,
   DataQuality,
+  FuturesSMA200Evaluation,
+  FuturesWalkForward,
   FuturesSetup,
   Health,
+  MLEvaluation,
   MarketTicker,
   PaperAccount,
+  PaperRiskScenario,
   ResearchSignal,
   RollingEvaluation,
+  TestnetOrder,
+  TestnetStatus,
 } from './types/api'
 import './App.css'
 
@@ -61,6 +67,32 @@ function App() {
   const [futuresTicker, setFuturesTicker] = useState<MarketTicker | null>(null)
   const [futuresError, setFuturesError] = useState<string | null>(null)
   const [futuresTickerError, setFuturesTickerError] = useState<string | null>(null)
+  const [futuresBacktest, setFuturesBacktest] = useState<FuturesWalkForward | null>(null)
+  const [futuresBacktestBusy, setFuturesBacktestBusy] = useState(false)
+  const [futuresBacktestError, setFuturesBacktestError] = useState<string | null>(null)
+  const [futuresSma200Evaluation, setFuturesSma200Evaluation] = useState<FuturesSMA200Evaluation | null>(null)
+  const [futuresSma200Busy, setFuturesSma200Busy] = useState(false)
+  const [futuresSma200Error, setFuturesSma200Error] = useState<string | null>(null)
+  const [mlEvaluation, setMlEvaluation] = useState<MLEvaluation | null>(null)
+  const [mlBusy, setMlBusy] = useState(false)
+  const [mlError, setMlError] = useState<string | null>(null)
+  const [riskScenario, setRiskScenario] = useState<PaperRiskScenario | null>(null)
+  const [riskBusy, setRiskBusy] = useState(false)
+  const [riskError, setRiskError] = useState<string | null>(null)
+  const [riskEquity, setRiskEquity] = useState('')
+  const [riskPercent, setRiskPercent] = useState('')
+  const [riskDirection, setRiskDirection] = useState<'' | 'LONG' | 'SHORT'>('')
+  const [riskEntry, setRiskEntry] = useState('')
+  const [riskStop, setRiskStop] = useState('')
+  const [riskLeverage, setRiskLeverage] = useState('')
+  const [testnetStatus, setTestnetStatus] = useState<TestnetStatus | null>(null)
+  const [testnetOrder, setTestnetOrder] = useState<TestnetOrder | null>(null)
+  const [testnetSide, setTestnetSide] = useState<'BUY' | 'SELL'>('BUY')
+  const [testnetQuantity, setTestnetQuantity] = useState('')
+  const [testnetPrice, setTestnetPrice] = useState('')
+  const [testnetConfirmation, setTestnetConfirmation] = useState('')
+  const [testnetBusy, setTestnetBusy] = useState(false)
+  const [testnetError, setTestnetError] = useState<string | null>(null)
   const [quality, setQuality] = useState<DataQuality | null>(null)
   const [signal, setSignal] = useState<ResearchSignal | null>(null)
   const [paperAccount, setPaperAccount] = useState<PaperAccount | null>(null)
@@ -181,6 +213,21 @@ function App() {
     return () => window.clearInterval(timer)
   }, [futuresSetup, refreshFuturesTicker])
 
+  const refreshTestnetStatus = useCallback(async () => {
+    try {
+      setTestnetStatus(await api.testnetStatus())
+      setTestnetError(null)
+    } catch (reason) {
+      setTestnetError(reason instanceof Error ? reason.message : 'Testnet status is unavailable.')
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshTestnetStatus()
+    const timer = window.setInterval(() => void refreshTestnetStatus(), 30_000)
+    return () => window.clearInterval(timer)
+  }, [refreshTestnetStatus])
+
   const ingest = async () => {
     setBusy(true)
     setError(null)
@@ -229,6 +276,116 @@ function App() {
       setRollingEvaluation(null)
     } finally {
       setRollingEvaluationBusy(false)
+    }
+  }
+
+  const runMlEvaluation = async () => {
+    setMlBusy(true)
+    setMlError(null)
+    try {
+      setMlEvaluation(await api.trainMl(researchInterval))
+    } catch (reason) {
+      setMlEvaluation(null)
+      setMlError(reason instanceof Error ? reason.message : 'ML evaluation failed.')
+    } finally {
+      setMlBusy(false)
+    }
+  }
+
+  const runFuturesBacktest = async () => {
+    setFuturesBacktestBusy(true)
+    setFuturesBacktestError(null)
+    try {
+      setFuturesBacktest(await api.futuresBacktest())
+    } catch (reason) {
+      setFuturesBacktest(null)
+      setFuturesBacktestError(
+        reason instanceof Error ? reason.message : 'Futures evaluation failed.',
+      )
+    } finally {
+      setFuturesBacktestBusy(false)
+    }
+  }
+
+  const runFuturesSma200Evaluation = async () => {
+    setFuturesSma200Busy(true)
+    setFuturesSma200Error(null)
+    try {
+      setFuturesSma200Evaluation(await api.futuresSma200Evaluation())
+    } catch (reason) {
+      setFuturesSma200Evaluation(null)
+      setFuturesSma200Error(
+        reason instanceof Error ? reason.message : 'Daily SMA200 evaluation failed.',
+      )
+    } finally {
+      setFuturesSma200Busy(false)
+    }
+  }
+
+  const runRiskScenario = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!riskDirection) {
+      setRiskError('Choose LONG or SHORT for this calculation.')
+      return
+    }
+    setRiskBusy(true)
+    setRiskError(null)
+    try {
+      setRiskScenario(await api.paperRiskScenario({
+        account_equity: riskEquity,
+        risk_percent: riskPercent,
+        direction: riskDirection,
+        entry_price: riskEntry || futuresSetup?.reference_price || '',
+        stop_loss: riskStop || futuresSetup?.stop_loss || '',
+        leverage: riskLeverage,
+      }))
+    } catch (reason) {
+      setRiskScenario(null)
+      setRiskError(reason instanceof Error ? reason.message : 'Risk scenario could not be calculated.')
+    } finally {
+      setRiskBusy(false)
+    }
+  }
+
+  const placeTestnetOrder = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (testnetConfirmation !== 'PLACE_TESTNET_ORDER') {
+      setTestnetError('Type PLACE_TESTNET_ORDER to confirm this testnet action.')
+      return
+    }
+    if (!testnetStatus?.can_submit_orders) {
+      setTestnetError('Testnet order submission is disabled or not configured.')
+      return
+    }
+    if (!window.confirm(`Submit this ${testnetSide} limit order to Binance Futures TESTNET only?`)) {
+      return
+    }
+    setTestnetBusy(true)
+    setTestnetError(null)
+    try {
+      setTestnetOrder(await api.placeTestnetOrder({
+        side: testnetSide,
+        quantity: testnetQuantity,
+        price: testnetPrice,
+      }))
+      setTestnetConfirmation('')
+    } catch (reason) {
+      setTestnetError(reason instanceof Error ? reason.message : 'Testnet order submission failed.')
+    } finally {
+      setTestnetBusy(false)
+    }
+  }
+
+  const cancelTestnetOrder = async () => {
+    if (!testnetOrder || !window.confirm(`Cancel testnet order ${testnetOrder.order_id}?`)) return
+    setTestnetBusy(true)
+    setTestnetError(null)
+    try {
+      setTestnetOrder(await api.cancelTestnetOrder(testnetOrder.order_id))
+    } catch (reason) {
+      setTestnetError(reason instanceof Error ? reason.message : 'Testnet cancellation failed.')
+    } finally {
+      setTestnetBusy(false)
     }
   }
 
@@ -325,15 +482,19 @@ function App() {
             <button
               aria-current={active ? 'page' : undefined}
               className={`nav-item ${active ? 'nav-item-active' : ''}`}
-              onClick={label === 'Paper trading' ? () => document.getElementById('paper-trading')?.scrollIntoView({ behavior: 'smooth' }) : undefined}
-              disabled={!active && label !== 'Paper trading'}
+              onClick={label === 'Paper trading'
+                ? () => document.getElementById('paper-trading')?.scrollIntoView({ behavior: 'smooth' })
+                : label === 'ML models'
+                  ? () => document.getElementById('ml-evaluation')?.scrollIntoView({ behavior: 'smooth' })
+                  : undefined}
+              disabled={!active && label !== 'Paper trading' && label !== 'ML models'}
               key={label}
-              title={active || label === 'Paper trading' ? label : `${label} — planned after Phase 1`}
+              title={active || label === 'Paper trading' || label === 'ML models' ? label : `${label} — planned after Phase 1`}
               type="button"
             >
               <Icon size={17} strokeWidth={1.8} />
               <span>{label}</span>
-              {!active && label !== 'Paper trading' && <span className="nav-soon">SOON</span>}
+              {!active && label !== 'Paper trading' && label !== 'ML models' && <span className="nav-soon">SOON</span>}
             </button>
           ))}
         </nav>
@@ -341,7 +502,7 @@ function App() {
         <div className="sidebar-bottom">
           <div className="phase-note">
             <div className="phase-note-icon"><ShieldCheck size={16} /></div>
-            <div><strong>Research mode</strong><span>Paper only · no orders</span></div>
+            <div><strong>Research mode</strong><span>Paper/testnet only · no live orders</span></div>
           </div>
           <button className="nav-item settings-link" type="button" disabled title="Settings — planned after Phase 1">
             <Settings2 size={17} strokeWidth={1.8} /><span>Settings</span>
@@ -695,6 +856,41 @@ function App() {
             </div>
           </section>
 
+          <section aria-labelledby="ml-evaluation-title" className="panel ml-evaluation-panel" id="ml-evaluation">
+            <div className="panel-header compact">
+              <div>
+                <h2 id="ml-evaluation-title">ML chronological evaluation</h2>
+                <p className="panel-subtitle">Logistic regression · {researchInterval} candles · manual run</p>
+              </div>
+              <span className="progress-count">UNVALIDATED</span>
+            </div>
+            <p className="ml-intro">
+              Trains on the earlier 80% of stored candles and evaluates next-candle direction on the later 20%.
+              This produces a classification score, not a probability of profit or a live trading signal.
+            </p>
+            <button className="button button-secondary backtest-button" disabled={mlBusy} onClick={() => void runMlEvaluation()} type="button">
+              <BrainCircuit size={13} /> {mlBusy ? 'Training and evaluating…' : 'Train and evaluate local model'}
+            </button>
+            {mlError && <p className="calculator-error" role="alert">{mlError}</p>}
+            {mlEvaluation && (
+              <div className="backtest-results">
+                <div className="backtest-title">
+                  {mlEvaluation.model_version} · {mlEvaluation.candle_count} contiguous candles ·
+                  {' '}{mlEvaluation.training_sample_count} training / {mlEvaluation.holdout_sample_count} holdout samples
+                  {' · '}{new Date(mlEvaluation.holdout_start_time).toLocaleDateString()}–
+                  {new Date(mlEvaluation.holdout_end_time).toLocaleDateString()}
+                </div>
+                <div className="backtest-metrics">
+                  <span>Holdout direction accuracy<strong>{mlEvaluation.holdout_accuracy_pct.toFixed(1)}%</strong></span>
+                  <span>Training-majority baseline<strong>{mlEvaluation.majority_baseline_accuracy_pct.toFixed(1)}%</strong></span>
+                  <span>Balanced accuracy<strong>{mlEvaluation.balanced_accuracy_pct === null ? 'Unavailable' : `${mlEvaluation.balanced_accuracy_pct.toFixed(1)}%`}</strong></span>
+                  <span>Holdout predictions<strong>{mlEvaluation.up_predictions} up / {mlEvaluation.down_predictions} down</strong></span>
+                </div>
+                <div className="backtest-assumptions">{mlEvaluation.disclaimer}</div>
+              </div>
+            )}
+          </section>
+
           <section aria-labelledby="futures-setup-title" className="panel futures-setup-panel">
             <div className="panel-header compact">
               <div>
@@ -702,7 +898,9 @@ function App() {
                 <p className="panel-subtitle">Binance USDⓈ-M · 5-minute candles · demo/research only</p>
               </div>
               <span className={`signal-pill signal-${(futuresSetup?.direction ?? 'NO_TRADE').toLowerCase()}`}>
-                {futuresSetup?.direction ?? 'DATA GATE'}
+                {futuresSetup?.validation_status === 'disabled'
+                  ? 'SIGNALS DISABLED'
+                  : futuresSetup?.direction ?? 'DATA GATE'}
               </span>
             </div>
 
@@ -749,6 +947,242 @@ function App() {
                 </div>
               </>
             ) : <p className="futures-gate-message">Waiting for the futures research feed.</p>}
+          </section>
+
+          <section aria-labelledby="futures-backtest-title" className="panel ml-evaluation-panel">
+            <div className="panel-header compact">
+              <div>
+                <h2 id="futures-backtest-title">Perpetual strategy validation</h2>
+                <p className="panel-subtitle">BTCUSDT · minimum 90 days · five chronological windows</p>
+              </div>
+              <span className="progress-count">RESEARCH ONLY</span>
+            </div>
+            <p className="ml-intro">
+              Uses historical futures candles and funding, with assumed fees and slippage.
+              Results are not real fills and cannot guarantee future returns.
+            </p>
+            <button
+              className="button button-secondary backtest-button"
+              disabled={futuresBacktestBusy || Boolean(futuresError)}
+              onClick={() => void runFuturesBacktest()}
+              type="button"
+            >
+              <FlaskConical size={13} />
+              {futuresBacktestBusy ? 'Fetching history and evaluating…' : 'Run futures walk-forward evaluation'}
+            </button>
+            {futuresBacktestError && <p className="calculator-error" role="alert">{futuresBacktestError}</p>}
+            {futuresBacktest && (
+              <div className="backtest-results">
+                <div className="backtest-title">
+                  {futuresBacktest.candle_count.toLocaleString()} candles ·
+                  {' '}{futuresBacktest.funding_rate_count.toLocaleString()} funding records ·
+                  {' '}{futuresBacktest.total_trades} trades · {futuresBacktest.interval}
+                </div>
+                <div className="backtest-metrics">
+                  <span>Mean window return<strong className={futuresBacktest.mean_return_pct >= 0 ? 'positive' : 'negative'}>{futuresBacktest.mean_return_pct.toFixed(2)}%</strong></span>
+                  <span>Median window return<strong className={futuresBacktest.median_return_pct >= 0 ? 'positive' : 'negative'}>{futuresBacktest.median_return_pct.toFixed(2)}%</strong></span>
+                  <span>Positive windows<strong>{futuresBacktest.positive_windows} / {futuresBacktest.window_count}</strong></span>
+                  <span>Buy & hold baseline<strong>{futuresBacktest.mean_buy_and_hold_return_pct.toFixed(2)}%</strong></span>
+                </div>
+                <div className="rolling-windows">
+                  {futuresBacktest.windows.map((window, index) => (
+                    <div className="rolling-window" key={`${window.start_time}-${index}`}>
+                      <strong>Window {index + 1}</strong>
+                      <span>{new Date(window.start_time).toLocaleDateString()}–{new Date(window.end_time).toLocaleDateString()}</span>
+                      <b className={window.total_return_pct >= 0 ? 'positive' : 'negative'}>{window.total_return_pct.toFixed(2)}%</b>
+                      <span>{window.completed_trades} trades · DD {window.max_drawdown_pct.toFixed(2)}%</span>
+                      <span>Fees {formatPrice(window.fees_paid)} · funding {formatPrice(window.funding_paid)}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="backtest-assumptions">{futuresBacktest.disclaimer}</div>
+              </div>
+            )}
+          </section>
+
+          <section aria-labelledby="futures-sma200-title" className="panel ml-evaluation-panel">
+            <div className="panel-header compact">
+              <div>
+                <h2 id="futures-sma200-title">Daily SMA200 candidate · validation only</h2>
+                <p className="panel-subtitle">BTCUSDT perpetual · 1-day candles · long/flat · 1x notional</p>
+              </div>
+              <span className="progress-count">UNVALIDATED</span>
+            </div>
+            <p className="ml-intro">
+              Runs a fixed 80/20 chronological evaluation with funding, modeled costs, and a
+              stressed-cost holdout. This reports historical research only; it emits no trade
+              signal and places no orders.
+            </p>
+            <button
+              className="button button-secondary backtest-button"
+              disabled={futuresSma200Busy || Boolean(futuresError)}
+              onClick={() => void runFuturesSma200Evaluation()}
+              type="button"
+            >
+              <FlaskConical size={13} />
+              {futuresSma200Busy ? 'Fetching daily history…' : 'Evaluate daily SMA200 candidate'}
+            </button>
+            {futuresSma200Error && <p className="calculator-error" role="alert">{futuresSma200Error}</p>}
+            {futuresSma200Evaluation && (
+              <div className="backtest-results">
+                <div className="backtest-title">
+                  {futuresSma200Evaluation.candle_count.toLocaleString()} daily candles ·
+                  {' '}{futuresSma200Evaluation.funding_rate_count.toLocaleString()} funding records ·
+                  holdout starts {new Date(futuresSma200Evaluation.split_time).toLocaleDateString()}
+                </div>
+                <div className="backtest-metrics">
+                  <span>Holdout<strong className={futuresSma200Evaluation.holdout.total_return_pct >= 0 ? 'positive' : 'negative'}>{futuresSma200Evaluation.holdout.total_return_pct.toFixed(2)}%</strong></span>
+                  <span>Holdout buy &amp; hold<strong>{futuresSma200Evaluation.holdout.buy_and_hold_return_pct.toFixed(2)}%</strong></span>
+                  <span>Stressed costs<strong className={futuresSma200Evaluation.stressed_holdout.total_return_pct >= 0 ? 'positive' : 'negative'}>{futuresSma200Evaluation.stressed_holdout.total_return_pct.toFixed(2)}%</strong></span>
+                  <span>Holdout drawdown<strong>{futuresSma200Evaluation.holdout.max_drawdown_pct.toFixed(2)}%</strong></span>
+                </div>
+                <div className="rolling-windows">
+                  {[
+                    { label: 'Development', period: futuresSma200Evaluation.development },
+                    { label: 'Holdout', period: futuresSma200Evaluation.holdout },
+                    { label: 'Full sample', period: futuresSma200Evaluation.full_sample },
+                  ].map(({ label, period }) => (
+                    <div className="rolling-window" key={label}>
+                      <strong>{label}</strong>
+                      <span>{new Date(period.start_time).toLocaleDateString()}–{new Date(period.end_time).toLocaleDateString()}</span>
+                      <b className={period.total_return_pct >= 0 ? 'positive' : 'negative'}>{period.total_return_pct.toFixed(2)}%</b>
+                      <span>{period.position_changes} position changes · {period.exposure_pct.toFixed(1)}% exposed</span>
+                      <span>Fees {formatPrice(period.fees_paid)} · funding {formatPrice(period.funding_paid)}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="backtest-assumptions">{futuresSma200Evaluation.disclaimer}</div>
+              </div>
+            )}
+          </section>
+
+          <section aria-labelledby="risk-calculator-title" className="panel risk-calculator-panel">
+            <div className="panel-header compact">
+              <div>
+                <h2 id="risk-calculator-title">Paper sizing & leverage scenario</h2>
+                <p className="panel-subtitle">User-entered inputs only · does not place or size an order</p>
+              </div>
+              <span className="progress-count">CALCULATOR</span>
+            </div>
+            <form className="risk-calculator-form" onSubmit={(event) => void runRiskScenario(event)}>
+              <label>
+                Scenario account equity · USDT
+                <input min="0.01" onChange={(event) => setRiskEquity(event.target.value)} required step="0.01" type="number" value={riskEquity} />
+              </label>
+              <label>
+                User-entered risk · %
+                <input min="0.01" max="100" onChange={(event) => setRiskPercent(event.target.value)} required step="0.01" type="number" value={riskPercent} />
+              </label>
+              <label>
+                Direction
+                <select
+                  onChange={(event) => {
+                    const value = event.target.value
+                    setRiskDirection(value === 'LONG' || value === 'SHORT' ? value : '')
+                  }}
+                  required
+                  value={riskDirection}
+                >
+                  <option value="">Choose direction</option>
+                  <option value="LONG">LONG</option>
+                  <option value="SHORT">SHORT</option>
+                </select>
+              </label>
+              <label>
+                Entry · USDT
+                <input min="0.01" onChange={(event) => setRiskEntry(event.target.value)} required step="0.01" type="number" value={riskEntry || futuresSetup?.reference_price || ''} />
+              </label>
+              <label>
+                Stop · USDT
+                <input min="0.01" onChange={(event) => setRiskStop(event.target.value)} required step="0.01" type="number" value={riskStop || futuresSetup?.stop_loss || ''} />
+              </label>
+              <label>
+                Leverage scenario · x
+                <input min="0.01" max="125" onChange={(event) => setRiskLeverage(event.target.value)} required step="0.01" type="number" value={riskLeverage} />
+              </label>
+              <button className="button button-secondary" disabled={riskBusy} type="submit">
+                {riskBusy ? 'Calculating…' : 'Calculate scenario'}
+              </button>
+            </form>
+            {riskError && <p className="calculator-error" role="alert">{riskError}</p>}
+            {riskScenario && (
+              <div className="backtest-results">
+                <div className="backtest-metrics">
+                  <span>User-entered risk budget<strong>{formatPrice(riskScenario.risk_budget)}</strong></span>
+                  <span>Illustrative size<strong>{Number(riskScenario.quantity).toFixed(8)} BTC</strong></span>
+                  <span>Notional / initial margin<strong>{formatPrice(riskScenario.notional)} / {formatPrice(riskScenario.initial_margin)}</strong></span>
+                  <span>Estimated loss at stop<strong>{formatPrice(riskScenario.estimated_loss_at_stop)} · {Number(riskScenario.stop_loss_percent_of_initial_margin).toFixed(1)}% of initial margin</strong></span>
+                  <span>Margin-exhaustion arithmetic<strong>{formatPrice(riskScenario.theoretical_margin_exhaustion_price)}</strong></span>
+                </div>
+                {riskScenario.stop_loss_beyond_theoretical_margin_exhaustion && (
+                  <p className="risk-warning" role="alert">The entered stop is beyond the simplified initial-margin exhaustion price. A position could be liquidated before that stop.</p>
+                )}
+                {riskScenario.initial_margin_exceeds_equity && (
+                  <p className="risk-warning" role="alert">The illustrative initial-margin requirement exceeds the entered account equity, before maintenance margin or fees.</p>
+                )}
+                <div className="backtest-assumptions">{riskScenario.disclaimer}</div>
+              </div>
+            )}
+          </section>
+
+          <section aria-labelledby="testnet-title" className="panel testnet-panel">
+            <div className="panel-header compact">
+              <div>
+                <h2 id="testnet-title">Binance USDⓈ-M testnet orders</h2>
+                <p className="panel-subtitle">Fixed demo host · BTCUSDT LIMIT only · maximum 250 USDT notional</p>
+              </div>
+              <span className={`health-pill ${testnetStatus?.can_submit_orders ? 'health-ok' : 'health-warn'}`}>
+                <span className="health-dot" /> {testnetStatus?.can_submit_orders ? 'TESTNET READY' : 'DISABLED'}
+              </span>
+            </div>
+            <div className="testnet-notice" role="note">
+              These orders use Binance demo/testnet credentials only. No mainnet endpoint, automated signal execution,
+              leverage setting, or transfer is available. Orders use your existing testnet account's margin/leverage
+              configuration; the app does not inspect or change it. Testnet results are not real fills.
+            </div>
+            {!testnetStatus?.can_submit_orders ? (
+              <p className="futures-gate-message">
+                {testnetError ?? 'Order submission is disabled.'}
+                <span>To enable, create testnet-only API credentials and set FUTURES_TESTNET_TRADING_ENABLED=true plus BINANCE_FUTURES_TESTNET_API_KEY and BINANCE_FUTURES_TESTNET_API_SECRET in the backend .env. Keys stay on the backend.</span>
+              </p>
+            ) : (
+              <form className="testnet-order-form" onSubmit={(event) => void placeTestnetOrder(event)}>
+                <label>
+                  Side
+                  <select onChange={(event) => setTestnetSide(event.target.value === 'SELL' ? 'SELL' : 'BUY')} value={testnetSide}>
+                    <option value="BUY">BUY</option>
+                    <option value="SELL">SELL</option>
+                  </select>
+                </label>
+                <label>
+                  BTC quantity
+                  <input min="0.000001" max="1" onChange={(event) => setTestnetQuantity(event.target.value)} required step="0.000001" type="number" value={testnetQuantity} />
+                </label>
+                <label>
+                  Limit price · USDT
+                  <input min="0.01" onChange={(event) => setTestnetPrice(event.target.value)} required step="0.01" type="number" value={testnetPrice} />
+                </label>
+                <label className="testnet-confirmation">
+                  Type PLACE_TESTNET_ORDER to confirm
+                  <input onChange={(event) => setTestnetConfirmation(event.target.value)} required value={testnetConfirmation} />
+                </label>
+                <button className="button button-primary" disabled={testnetBusy || testnetConfirmation !== 'PLACE_TESTNET_ORDER'} type="submit">
+                  {testnetBusy ? 'Submitting…' : 'Submit testnet limit order'}
+                </button>
+              </form>
+            )}
+            {testnetError && testnetStatus?.can_submit_orders && <p className="calculator-error" role="alert">{testnetError}</p>}
+            {testnetOrder && (
+              <div className="testnet-order-result">
+                <span>Order #{testnetOrder.order_id} · {testnetOrder.side} {testnetOrder.quantity} BTC @ {formatPrice(testnetOrder.price)}</span>
+                <strong>{testnetOrder.status}</strong>
+                {['NEW', 'PARTIALLY_FILLED'].includes(testnetOrder.status) && (
+                  <button className="button button-secondary" disabled={testnetBusy} onClick={() => void cancelTestnetOrder()} type="button">
+                    Cancel testnet order
+                  </button>
+                )}
+              </div>
+            )}
           </section>
 
           <section aria-labelledby="paper-trading-title" className="panel paper-panel" id="paper-trading">
